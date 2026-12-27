@@ -1,0 +1,22 @@
+name: Attach verified ModelDock v0.2 files
+on:
+  push:
+    branches: [release-v02-assets]
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify artifacts and attach to v0.2 draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          gh api "repos/$GH_REPO/contents/SHA256SUMS.txt?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > SHA256SUMS.txt
+          gh api "repos/$GH_REPO/git/blobs/50d819ddd78ec5becf4c3036884a0e6faf90379a" -H 'Accept: application/vnd.github.raw+json' > ModelDock-0.2-win-x64.exe
+          gh api "repos/$GH_REPO/git/blobs/bd905dc3ab67929c96ff48a81f16eb47a2138729" -H 'Accept: application/vnd.github.raw+json' > ModelDock-0.2-source.zip
+          sha256sum -c SHA256SUMS.txt
+          gh release upload v0.2 ModelDock-0.2-win-x64.exe ModelDock-0.2-source.zip SHA256SUMS.txt

@@ -1,0 +1,2 @@
+e9884f8fba5868d5b53ebcdbec023172d8aeb677d1c1ff36234402a0b64f992f  ModelDock-0.2-source.zip
+7727f44b3a62e7179bd2a0ee41cd2dded4db016a028b01300a578eec6d1642e7  ModelDock-0.2-win-x64.exe
