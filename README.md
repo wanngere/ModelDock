@@ -1,5 +1,7 @@
 # ModelDock 0.2 | 本地模型工作台
 
+[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.2/ModelDock-0.2-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.2)
+
 Windows 11 x64 便携版。双击 ModelDock-0.2-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只调用本机 127.0.0.1 的 11434 端口，Ollama 等其他程序的网络行为由各自配置决定。
 
 ## 新版快速验收
