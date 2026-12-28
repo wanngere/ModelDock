@@ -1,11 +1,11 @@
-## Windows 11 x64 便携版
+## ModelDock v0.4 · Windows 11 x64
 
-下载 **ModelDock-0.3-win-x64.exe**，双击运行，无需安装 Python。程序未签名，请用 PowerShell 的 `Get-FileHash .\ModelDock-0.3-win-x64.exe` 核对 SHA256SUMS.txt。
+下载 **ModelDock-0.4-win-x64.exe**，退出旧版后直接运行，保留历史数据。无需安装 Python。程序未签名，可用 PowerShell 的 `Get-FileHash .\ModelDock-0.4-win-x64.exe` 核对 SHA256SUMS.txt。
 
-### 统一模型中心
+- 统一调度 Ollama、LM Studio 和 llama.cpp 路由模式的驻留实例，支持预览计划、保护名单和执行后复测。
+- 新增逐实例闲置释放，默认关闭。可选择仅在预留不足时执行。应用预算按进程名称匹配，支持软预留和超额提示。
+- 在「显存调度」查看最近 200 条操作记录。更新规则或重启后需要重新开启自动释放。
 
-- 同页查看 Ollama、LM Studio 和 llama.cpp 的本机模型与实例，支持修改端口。
-- 支持加载、确认后卸载、回读状态。LM Studio 按实例卸载，llama.cpp 动态管理要求路由模式。
-- 已加载的对话模型可以用相同提示词测速，显示输出 Token 数、端到端耗时与吞吐量。保留 v0.2 的显存和 Ollama 测速记录。
+调度需要单张 NVIDIA 显卡和 nvidia-smi。预算不会硬性限制进程。活动判断依赖连接采样，可能漏掉短请求或应用内部推理。请仅对可中断实例开启自动释放。未报告的应用占用按全额预留。
 
-先启动对应服务，再点「刷新全部」。模型和推理服务需自行准备。llama.cpp 已用小型 GGUF 模型验证，Ollama 和 LM Studio 的管理接口通过模拟测试，尚未在 Windows 11 真机和 NVIDIA 实卡上验证。
+已用真实 llama.cpp 服务和模拟显存压力验证闲置卸载。Ollama 和 LM Studio 采用模拟测试，尚未在 Windows 11 真机和 NVIDIA 实卡上验证。

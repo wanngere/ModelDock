@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 import core as c
 from dashboard import Dashboard
 from hub import Hub
+from engines import PORTS
+from policy_ui import Policies
 
 navy, paper, ink, teal = "#132536", "#f2f6f8", "#183246", "#00766c"
 font = "Microsoft YaHei UI"
@@ -19,7 +21,7 @@ pages = [
 
 pages.extend([("实时显存",""),("性能对比",""),("模型中心","")])
 
-class Dock(Hub, Dashboard, tk.Tk):
+class Dock(Policies, Hub, Dashboard, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ModelDock   /   本地模型工作台")
@@ -30,13 +32,13 @@ class Dock(Hub, Dashboard, tk.Tk):
         self.pool = ThreadPoolExecutor(1)
         self.busy = False
         self.model = tk.StringVar()
-        self.goal = tk.StringVar(value="4096")
-        self.protect = tk.StringVar()
+        self.ports={b:tk.StringVar(value=str(p)) for b,p in PORTS.items()}
+        self.inventory=([],["等待刷新"])
         bar = tk.Frame(self, bg=navy, width=198)
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
         tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(32,4))
-        tk.Label(bar, text="WORKSPACE    /    0.3", bg=navy, fg="#70decb").pack(pady=(0,16))
+        tk.Label(bar, text="WORKSPACE    /    0.4", bg=navy, fg="#70decb").pack(pady=(0,16))
         self.tabs = []
         for j,i in enumerate([8,6,7,0,1,2,3,4,5]):
             name=pages[i][0]
@@ -69,6 +71,7 @@ class Dock(Hub, Dashboard, tk.Tk):
         self.current=0
         ttk.Style().configure("Treeview",rowheight=32,background="white",foreground=ink)
         self.start_monitor()
+        self.start_policy()
         self.page(8)
 
     def close(self):
@@ -104,6 +107,7 @@ class Dock(Hub, Dashboard, tk.Tk):
     def run(self, fn, done=None):
         if self.busy:
             return
+        self.clock.since.clear()
         self.busy = True
         self.show("大文件校验和首次模型加载可能需要几分钟。","正在运行…")
         task = self.pool.submit(fn)
@@ -128,8 +132,10 @@ class Dock(Hub, Dashboard, tk.Tk):
             child.destroy()
         self.panel.pack_forget()
         self.legacy.pack_forget()
-        if i>=6:
+        if i>=6 or i==1:
             self.panel.pack(fill="both",expand=True)
+            if i==1:
+                return self.policy_page()
             if i==8:
                 return self.runtime_page()
             return self.monitor_page() if i==6 else self.benchmarks()
@@ -145,15 +151,8 @@ class Dock(Hub, Dashboard, tk.Tk):
                    f"当前源目录\n{c.STORE}\n\n迁移前请暂停下载。备份包含模型中的自定义提示词，分享前请核对权限。"][i],"就绪")
         def button(label, fn):
             tk.Button(self.box,text=label,command=fn,bg=teal,fg="white",bd=0,padx=13,pady=8).pack(side="left",padx=4)
-        def entry(label, var, width):
-            tk.Label(self.box,text=label,bg="white",fg=ink).pack(side="left")
-            ttk.Entry(self.box,textvariable=var,width=width).pack(side="left",padx=6)
         if i==0:
             button("开始诊断",lambda:self.run(c.diagnose))
-        if i==1:
-            entry("空闲目标 MiB",self.goal,7)
-            entry("保护名单",self.protect,20)
-            button("生成计划",self.plan)
         if i==2:
             button("快速扫描",lambda:self.run(c.inventory))
             button("深度查重",lambda:self.run(lambda:c.inventory(deep=True)))
@@ -185,19 +184,6 @@ class Dock(Hub, Dashboard, tk.Tk):
         directory = filedialog.askdirectory()
         if directory:
             self.run(lambda:c.inventory(directory,True))
-
-    def plan(self):
-        goal = self.goal.get()
-        keep = {x.strip() for x in self.protect.get().split(",")}
-        def confirm(items):
-            if not items:
-                self.show("当前可用显存已满足目标。")
-                return
-            msg = "\n".join(f"{name}   预计释放 {size} MiB" for size,name in items)
-            self.show(msg,"调度计划")
-            if messagebox.askyesno("确认卸载",msg+"\n\n可能影响运行中的请求。确认这些模型空闲并从内存卸载？",default="no"):
-                self.run(lambda:c.release(int(goal),keep,items))
-        self.run(lambda:c.schedule(int(goal),keep),confirm)
 
     def move(self, restore):
         src = filedialog.askdirectory(title="选择 ModelDock-backup 目录") if restore else c.STORE

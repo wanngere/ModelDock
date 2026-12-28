@@ -3,14 +3,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Draft release tag (v0.3)
+        description: Draft release tag (v0.4)
         required: true
-        default: v0.3
+        default: v0.4
 permissions:
   contents: write
 jobs:
   package:
-    if: github.ref == 'refs/heads/main' && inputs.version == 'v0.3'
+    if: github.ref == 'refs/heads/main' && inputs.version == 'v0.4'
     runs-on: windows-2025
     timeout-minutes: 10
     env:
@@ -33,13 +33,13 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Smoke test failed ($($p.ExitCode))" }
       - name: Prepare verified release files
         run: |
-          Copy-Item dist\ModelDock.exe ModelDock-0.3-win-x64.exe
-          git archive --format=zip --prefix=ModelDock/ -o ModelDock-0.3-source.zip HEAD
-          Get-FileHash ModelDock-0.3-* -Algorithm SHA256 | ForEach-Object {
+          Copy-Item dist\ModelDock.exe ModelDock-0.4-win-x64.exe
+          git archive --format=zip --prefix=ModelDock/ -o ModelDock-0.4-source.zip HEAD
+          Get-FileHash ModelDock-0.4-* -Algorithm SHA256 | ForEach-Object {
             $_.Hash.ToLower() + '  ' + (Split-Path $_.Path -Leaf)
           } | Set-Content SHA256SUMS.txt -Encoding ascii
       - name: Stage assets for review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.3 --draft --target $env:GITHUB_SHA -t "ModelDock v0.3 · 统一模型中心" -F RELEASE.md ModelDock-0.3-win-x64.exe ModelDock-0.3-source.zip SHA256SUMS.txt
+          gh release create v0.4 --draft --target $env:GITHUB_SHA -t "ModelDock v0.4 · 跨后端显存调度与应用预算" -F RELEASE.md ModelDock-0.4-win-x64.exe ModelDock-0.4-source.zip SHA256SUMS.txt

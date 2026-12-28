@@ -48,8 +48,10 @@ class Dashboard:
                 self.deiconify()
                 self.lift()
                 if cmd=="quit":
+                    if not self.busy:
+                        self.close()
+                        return
                     self.close()
-                    return
         if self.future is not None and self.future.done():
             try:
                 self.cards=self.future.result()
@@ -67,6 +69,8 @@ class Dashboard:
             self.future=self.sensor.submit(core.gpu)
             self.due=time.monotonic()+(10 if self.error and self.latest==0 and hasattr(self,'due') else 2)
         self.tick_job=self.after(250,self.tick)
+        if hasattr(self,"checking"):
+            self.policy_tick()
 
     def background(self):
         if os.name!="nt":
@@ -89,7 +93,7 @@ class Dashboard:
             def ready(icon):
                 icon.visible=True
                 self.events.put("ready")
-            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.3",pystray.Menu(
+            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.4",pystray.Menu(
                 pystray.MenuItem("打开工作台",open_app,default=True),pystray.MenuItem("退出",quit_app)))
             self.tray.run_detached(ready)
         except Exception:
@@ -131,6 +135,8 @@ class Dashboard:
 
     def toggle(self):
         self.live=not self.live
+        if not self.live:
+            self.disarm()
         self.due=0
         self.refresh()
 

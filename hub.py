@@ -31,9 +31,6 @@ class Hub:
         db = self.history.db
         db.execute("""CREATE TABLE IF NOT EXISTS comparisons(
             t INTEGER, backend TEXT, port INTEGER, model TEXT, instance TEXT, tokens INTEGER, elapsed REAL)""")
-        if not hasattr(self,"ports"):
-            self.ports = {b:tk.StringVar(value=str(p)) for b,p in PORTS.items()}
-            self.inventory = ([],["等待刷新"])
         head = tk.Frame(self.panel,bg=white,padx=8,pady=9)
         head.pack(fill="x")
         for name,var in self.ports.items():

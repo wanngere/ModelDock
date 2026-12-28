@@ -3,7 +3,7 @@ import http.client
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor
 
 OLLAMA, STUDIO, LLAMA = "Ollama", "LM Studio", "llama.cpp"
@@ -19,6 +19,8 @@ class Model:
     state: str
     instance: str = ""
     kind: str = "llm"
+    vram: int | None = field(default=None,compare=False)
+    activity: str = ""
 
     @property
     def target(self):
@@ -59,12 +61,16 @@ class Client:
         rows = []
         if b == OLLAMA:
             tags = self.call("/api/tags")["models"]
-            running = {m["name"] for m in self.call("/api/ps")["models"]}
+            running = {m["name"]:m for m in self.call("/api/ps")["models"]}
             for item in tags:
                 key = item["name"]
                 if item.get("remote_model") or item.get("remote_host") or "cloud" in key.lower():
                     continue
-                rows.append(Model(b,p,key,"loaded" if key in running else "unloaded"))
+                live=running.get(key,{})
+                size=live.get("size_vram")
+                rows.append(Model(b,p,key,"loaded" if key in running else "unloaded",
+                    vram=size//1048576 if isinstance(size,int) else None,
+                    activity=live.get("expires_at","")))
         elif b == STUDIO:
             for item in self.call("/api/v1/models")["models"]:
                 instances = item["loaded_instances"]
@@ -75,10 +81,13 @@ class Client:
             for item in self.call("/models")["data"]:
                 status = item.get("status", {})
                 state = status.get("value","single") if isinstance(status,dict) else status
-                rows.append(Model(b,p,item["id"],state))
+                effective=(item.get("memory") or {}).get("effective") or {}
+                devices=[d for d in effective.get("devices",[]) if d.get("kind")=="device"]
+                size=sum(d.get(k,0) for d in devices for k in ("model","context","compute"))
+                rows.append(Model(b,p,item["id"],state,vram=size//1048576 if size else None))
         return rows
 
-    def perform(self, row, action):
+    def perform(self, row, action, guard=None):
         if row not in self.models():
             raise ValueError("模型状态已变化，请刷新列表后重试。")
         if self.backend == OLLAMA:
@@ -94,6 +103,8 @@ class Client:
         load = action == "load"
         if action not in ("load","unload") or row.state != ("unloaded" if load else "loaded"):
             raise ValueError("当前状态不支持此操作")
+        if guard:
+            guard()
         if self.backend == STUDIO:
             body = {"model":row.key} if load else {"instance_id":row.instance}
             self.call("/api/v1/models/"+action, body)
