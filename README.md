@@ -1,8 +1,26 @@
-# ModelDock 0.5 | 本地模型工作台
+# ModelDock 0.6 | 本地模型工作台
 
-[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.5/ModelDock-0.5-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.5)
+[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.6/ModelDock-0.6-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.6)
 
-Windows 11 x64 便携版。双击 ModelDock-0.5-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只访问本机 127.0.0.1 的服务端口，Ollama 等其他程序的网络行为由各自配置决定。
+Windows 11 x64 便携版。双击 ModelDock-0.6-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只访问本机 127.0.0.1 的服务端口，Ollama 等其他程序的网络行为由各自配置决定。
+
+## v0.6 迁移复现
+
+1. 源机暂停下载与模型修改。在「模型中心」确认端口，打开「迁移复现 → 制作离线包」。勾选源模型目录，按需选择配置和第三方完整离线安装程序。也可以只备份设置。输出目录选在模型目录之外，单文件超过 4 GiB 时使用 NTFS 或 exFAT。
+2. 点击「生成离线包」。工具自动检查本机 Python、组件、nvidia-smi、命令行工具、三个本机接口及目标盘空间，按文件复制并复读校验。未发现命令可能只是 PATH 未配置。检测不保证驱动、硬件或安装程序可用。EXE 版将自身放入包中，源码运行时需另备程序。请复制整个 ModelDock-offline 文件夹。
+3. 目标机从离线包启动 ModelDock.exe，打开「安装与回滚」。选目标父目录，关闭使用该工作区的服务，点击「预览并安装」。预览检测的是本机当前端口。核对源端口和目录，确认后写入 ModelDock-Workspace/current。端口与调度规则自动应用，自动释放关闭。按需手动安装 installers 里的组件、导入 config 下的预设并调整绝对路径。
+4. 启动服务后再次检测依赖。在「模型中心」刷新并测速，断网后重复验证。若需回滚，从工作区外启动程序，选择相同父目录，刷新版本并选择时间戳。首次安装前的快照仅含原工作台设置。回滚也会保留切换前的环境。历史版本占用完整磁盘空间，保留 versions 下的配套 settings.json 文件。回滚不撤销系统、驱动或第三方应用变更。
+
+| 目标 | 使用方式 |
+|---|---|
+| 原样恢复 | Ollama 的 manifests 和引用层、LM Studio 的 GGUF / safetensors 与常用同目录配置、llama.cpp 的 GGUF。将 OLLAMA_MODELS 指向 current/ollama，或在对应软件中选择 current/lmstudio、current/llama |
+| LM Studio | 将模型目录设为 current/lmstudio，刷新本地模型 |
+| llama.cpp | 用 llama-server -m 指定 current/llama 下的 GGUF 完整路径 |
+| Ollama | 进入 current/imports 下各模型子目录，运行 `ollama create my-model -f Modelfile`，每个模型用不同名字 |
+
+跨后端模式重排单文件 GGUF 并按哈希去重，跳过其他权重、常规分片及原生模板。不会转换量化格式，特殊架构、适配器和多模态组件请原样恢复。不同操作系统间可用源码版读写目录包，程序和依赖须与目标系统匹配。不要修改工作区内已登记的文件，否则历史校验可能失败。若切换时异常断电，先备份整个工作区，检查 current、versions 和临时目录，确认没有写入进程并恢复正确目录后再移除 .switching 锁。
+
+只安装可信来源的包。SHA-256 校验用于发现复制损坏，不能鉴别发布者。手动配置支持 UTF-8 JSON、YAML、INI、TOML、Modelfile，常见凭证关键字会触发拦截，仍请自行脱敏并检查模型许可、模板和附件。工具不主动打包聊天历史、环境变量或账户数据库。
 
 ## v0.5 资源总览与 Agent 测试
 
@@ -63,7 +81,7 @@ MCP 报告与模型评分分开，可单独导出。检查不执行 tools/call�
 
 - 单模型模式没有动态管理接口，只支持查看与测速。加载可能触发后端自身的资源调度，请先确认显存空间。卸载会影响正在使用实例的应用，不会删除模型文件。
 - 统一测速向 /v1/chat/completions 发送固定英文计数任务，最多生成 128 个 Token。用服务端返回的 completion_tokens 除以客户端完整请求秒数。结果包含排队、提示处理、生成和传输开销。不同分词器和模板会影响比较。缺少计数时不会写入估算数据。列表显示最近 100 条记录。
-- v0.2 的「性能对比」保留 Ollama 原生生成速度，与模型中心的端到端吞吐量分开保存。部署诊断、离线推理和迁移仍对应 Ollama 默认服务。可先退出旧版再直接启动新版，历史库会增建 comparisons 表。
+- v0.2 的「性能对比」保留 Ollama 原生生成速度，与模型中心的端到端吞吐量分开保存。部署诊断、离线推理和旧版备份仍对应 Ollama 默认服务。可先退出旧版再直接启动新版，历史库会增建 comparisons 表。
 
 ## 显存与原生测速快速验收
 
@@ -88,11 +106,11 @@ MCP 报告与模型评分分开，可单独导出。检查不执行 tools/call�
 | 模型文件 | 快速扫描同大小候选，深度查重比较 SHA-256 | Ollama blobs、LM Studio、Hugging Face、ComfyUI 常见目录及一个附加目录。只读，按文件去重，不判断同名模型版本。默认路径见 core.py 的 ROOTS |
 | 离线验收 | 刷新选模型，检查清单引用的层与摘要，断网后点校验并推理 | 清单本身需可信。仅验证指定模型能否在当前网络条件下返回正文，不监控外联、不测试整个应用栈。空正文也可能是推理长度不足 |
 | Agent 测试 | 模型评分、两轮模拟调用、本机 MCP 检查与导出 | 不执行外部工具，不代表特定客户端的全部功能 |
-| 迁移复现 | 暂停模型修改，备份至新目录，拷贝备份到目标电脑，在工作台中选择恢复 | 只迁移 Ollama 模型清单及其引用层，记录源版本。需要完整副本的磁盘空间。仅恢复可信备份，不含运行程序、驱动、账号、聊天或第三方应用配置 |
+| 迁移复现 | 制作环境包，独立安装与回滚 | 见上方 v0.6 说明 |
 
-## 离线验收与恢复
+## 旧版 Ollama 备份与离线验收
 
-- 在目标机预装 Python 和匹配版本的 Ollama。源端备份文件夹名为 ModelDock-backup，其中 environment.json 记录源环境。只使用自己信任且有权迁移的模型库。
+- 在目标机预装匹配版本的 Ollama。源端备份文件夹名为 ModelDock-backup，其中 environment.json 记录源环境。只使用自己信任且有权迁移的模型库。
 - 选择「从备份恢复」，选中 ModelDock-backup，再选一个没有 restored-models 子目录的目标位置。复制完成后在 Windows 搜索「编辑账户的环境变量」，先记下原来的 OLLAMA_MODELS 值，再将其设为新建的 restored-models 完整路径。完全退出托盘中的 Ollama，重新启动服务和工作台。若要切回，恢复原变量值或移除新建变量后再重启。
 - 关闭 Wi-Fi、断开网线和其他外网连接，保留回环。重启 Ollama 后核对模型列表，再运行「校验并推理」和「Agent 测试」。把结果与源电脑比较。其他应用如知识库、语音识别需另行断网验证。
 - 出现清单缺失时，核对模型完整标签、模型实际目录、服务运行账号。远程模型或无本地权重的条目可能阻止完整备份。不要手动删除 blobs。

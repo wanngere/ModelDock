@@ -8,6 +8,7 @@ from hub import Hub
 from engines import PORTS
 from policy_ui import Policies
 from lab_ui import Lab
+from migration_ui import Migration
 from workbench import Overview, style_ui
 
 navy, paper, ink, teal = "#132536", "#f2f6f8", "#183246", "#00766c"
@@ -22,7 +23,7 @@ pages = [
 
 pages.extend([("实时显存",""),("性能对比",""),("模型中心",""),("资源总览","")])
 
-class Dock(Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
+class Dock(Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ModelDock   /   本地模型工作台")
@@ -40,7 +41,7 @@ class Dock(Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
         tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(20,2))
-        tk.Label(bar, text="LOCAL AI    /    0.5", bg=navy, fg="#70decb").pack(pady=(0,10))
+        tk.Label(bar, text="LOCAL AI    /    0.6", bg=navy, fg="#70decb").pack(pady=(0,10))
         self.tabs = []
         for j,i in enumerate([9,8,6,1,7,4,0,2,3,5]):
             name=pages[i][0]
@@ -75,6 +76,7 @@ class Dock(Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
         self.start_monitor()
         self.init_home()
         self.start_policy()
+        self.init_migration()
         self.page(9)
 
     def close(self):
@@ -90,6 +92,8 @@ class Dock(Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
             self.destroy()
 
     def show(self, text, state="已完成"):
+        if self.current==5:
+            return self.migration_message(text,state)
         if self.current==4:
             self.lab_note.set("正在测试，请稍候…" if state.startswith("正在") else text[:150])
             return
@@ -118,6 +122,8 @@ class Dock(Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
         self.show("大文件校验和首次模型加载可能需要几分钟。","正在运行…")
         task = self.pool.submit(fn)
         def poll():
+            if self.current==5:
+                self.poll_migration()
             if not task.done():
                 self.after(100,poll)
                 return
@@ -140,8 +146,10 @@ class Dock(Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
             child.destroy()
         self.panel.pack_forget()
         self.legacy.pack_forget()
-        if i>=6 or i in (1,4):
+        if i>=6 or i in (1,4,5):
             self.panel.pack(fill="both",expand=True)
+            if i==5:
+                return self.migration_page()
             if i==9:
                 return self.overview()
             if i==4:
@@ -185,9 +193,6 @@ class Dock(Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
                     self.show("请先刷新模型列表。","等待选择")
             button("校验文件",lambda:test(c.offline))
             button("校验并推理",lambda:test(lambda n:c.offline(n,True)))
-        if i==5:
-            button("备份模型库",lambda:self.move(False))
-            button("从备份恢复",lambda:self.move(True))
 
     def extra(self):
         directory = filedialog.askdirectory()
