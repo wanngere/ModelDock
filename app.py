@@ -4,6 +4,7 @@ from tkinter.scrolledtext import ScrolledText
 from concurrent.futures import ThreadPoolExecutor
 import core as c
 from dashboard import Dashboard
+from hub import Hub
 
 navy, paper, ink, teal = "#132536", "#f2f6f8", "#183246", "#00766c"
 font = "Microsoft YaHei UI"
@@ -16,9 +17,9 @@ pages = [
     ("迁移复现", "备份整个 Ollama 模型库与版本信息。恢复到新目录，不覆盖原库。")]
 
 
-pages.extend([("实时显存",""),("性能对比","")])
+pages.extend([("实时显存",""),("性能对比",""),("模型中心","")])
 
-class Dock(Dashboard, tk.Tk):
+class Dock(Hub, Dashboard, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ModelDock   /   本地模型工作台")
@@ -35,15 +36,15 @@ class Dock(Dashboard, tk.Tk):
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
         tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(32,4))
-        tk.Label(bar, text="WORKSPACE    /    0.2", bg=navy, fg="#70decb").pack(pady=(0,16))
+        tk.Label(bar, text="WORKSPACE    /    0.3", bg=navy, fg="#70decb").pack(pady=(0,16))
         self.tabs = []
-        for j,i in enumerate([6,7,0,1,2,3,4,5]):
+        for j,i in enumerate([8,6,7,0,1,2,3,4,5]):
             name=pages[i][0]
             b = tk.Button(bar,text=f"  0{j+1}     {name}",anchor="w",relief="flat",bd=0,
-                          bg=navy,fg="white",pady=8,command=lambda i=i:self.page(i))
+                          bg=navy,fg="white",pady=5,command=lambda i=i:self.page(i))
             b.pack(fill="x", padx=10,pady=2)
             self.tabs.append((i,b))
-        tk.Label(bar,text="127.0.0.1  /  11434",bg=navy,fg="#adc0cd").pack(side="bottom",pady=26)
+        tk.Label(bar,text="127.0.0.1   /   LOCAL",bg=navy,fg="#adc0cd").pack(side="bottom",pady=26)
         tk.Button(bar,text="转入后台",bg="#254052",fg="white",bd=0,pady=8,command=self.background).pack(side="bottom",fill="x",padx=14)
         body = tk.Frame(self,bg=paper)
         body.pack(fill="both",expand=True,padx=28,pady=24)
@@ -68,7 +69,7 @@ class Dock(Dashboard, tk.Tk):
         self.current=0
         ttk.Style().configure("Treeview",rowheight=32,background="white",foreground=ink)
         self.start_monitor()
-        self.page(6)
+        self.page(8)
 
     def close(self):
         if self.busy:
@@ -82,6 +83,9 @@ class Dock(Dashboard, tk.Tk):
             self.destroy()
 
     def show(self, text, state="已完成"):
+        if self.current==8:
+            self.feedback.set("正在请求本机服务…" if state.startswith("正在") else text[:95])
+            return
         if self.current==7:
             self.summary.config(text=state+"   "+text[:110],wraplength=630)
             return
@@ -125,6 +129,8 @@ class Dock(Dashboard, tk.Tk):
         self.legacy.pack_forget()
         if i>=6:
             self.panel.pack(fill="both",expand=True)
+            if i==8:
+                return self.runtime_page()
             return self.monitor_page() if i==6 else self.benchmarks()
         self.legacy.pack(fill="both",expand=True)
         for widget in self.box.winfo_children():

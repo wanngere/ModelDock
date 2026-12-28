@@ -52,6 +52,7 @@ class VisualTests(unittest.TestCase):
     def test_live_and_compare(self,history,gpu):
         from app import Dock
         d=Dock()
+        d.page(6)
         try:
             d.update()
             if d.future is not None:

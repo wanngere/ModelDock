@@ -89,7 +89,7 @@ class Dashboard:
             def ready(icon):
                 icon.visible=True
                 self.events.put("ready")
-            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.2",pystray.Menu(
+            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.3",pystray.Menu(
                 pystray.MenuItem("打开工作台",open_app,default=True),pystray.MenuItem("退出",quit_app)))
             self.tray.run_detached(ready)
         except Exception:
@@ -189,7 +189,7 @@ class Dashboard:
 
     def benchmarks(self):
         self.titlebar.config(text="性能对比")
-        self.desc.config(text="固定提示词，最多生成 128 个 Token。默认比较最近两次，点选旧记录更换基准。")
+        self.desc.config(text="Ollama 原生测速，最多 128 个 Token。默认比较最近两次，点选旧记录更换基准。")
         head=tk.Frame(self.panel,bg=white,pady=12)
         head.pack(fill="x")
         pick=ttk.Combobox(head,width=25,textvariable=self.model,state="readonly")

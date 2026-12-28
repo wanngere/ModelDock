@@ -1,10 +1,28 @@
-# ModelDock 0.2 | 本地模型工作台
+# ModelDock 0.3 | 本地模型工作台
 
-[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.2/ModelDock-0.2-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.2)
+[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.3/ModelDock-0.3-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.3)
 
-Windows 11 x64 便携版。双击 ModelDock-0.2-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只调用本机 127.0.0.1 的 11434 端口，Ollama 等其他程序的网络行为由各自配置决定。
+Windows 11 x64 便携版。双击 ModelDock-0.3-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只访问本机 127.0.0.1 的服务端口，Ollama 等其他程序的网络行为由各自配置决定。
 
-## 新版快速验收
+## 模型中心
+
+先启动要用的本机服务，点击「刷新全部」，选择一行，按顺序尝试「加载」「测速」「卸载」。列表仅在手动刷新或操作成功时更新。一个后端离线不会阻止其他后端返回模型。端口调整仅在本次会话的模型中心生效。
+
+| 服务 | 默认端口 | 准备工作 |
+|---|---|---|
+| [Ollama](https://docs.ollama.com/api) | 11434 | 打开 Ollama，预先下载本地生成模型。加载后默认保持 10 分钟。 |
+| [LM Studio](https://lmstudio.ai/docs/developer/rest/list) | 1234 | 在 Developer 页启动支持 REST v1 的本地服务器。若启用鉴权，启动工作台前设置 LM_API_TOKEN。多实例分别列出，卸载仅作用于选中实例。 |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) | 8080 | 使用支持路由模式的 llama-server，执行下方命令。鉴权可用 LLAMA_API_KEY。 |
+
+```powershell
+.\llama-server.exe --host 127.0.0.1 --port 8080 --models-dir "D:\Models"
+```
+
+- 单模型模式没有动态管理接口，只支持查看与测速。加载可能触发后端自身的资源调度，请先确认显存空间。卸载会影响正在使用实例的应用，不会删除模型文件。
+- 统一测速向 /v1/chat/completions 发送固定英文计数任务，最多生成 128 个 Token。用服务端返回的 completion_tokens 除以客户端完整请求秒数。结果包含排队、提示处理、生成和传输开销。不同分词器和模板会影响比较。缺少计数时不会写入估算数据。列表显示最近 100 条记录。
+- v0.2 的「性能对比」保留 Ollama 原生生成速度，与模型中心的端到端吞吐量分开保存。部署诊断、显存调度、离线推理、Agent 检测和迁移仍对应 Ollama 默认服务。可先退出旧版再直接启动新版，历史库会增建 comparisons 表。
+
+## 显存与原生测速快速验收
 
 1. 启动后在「实时显存」查看已用、空闲、总量和曲线。正常每 2 秒调用一次 nvidia-smi，未检测到设备时会重试。可按 GPU 编号查看 1 分钟、5 分钟或 1 小时趋势。下方比较相邻两个等长时段的均值与峰值，以实采点为准。暂停、休眠、关闭会留下空档。查看 1 分钟趋势时连续运行两分钟即可覆盖两段。没有 NVIDIA 驱动时该页会显示缺失提示，其他工具仍可独立使用。
 2. 点左下角「转入后台」。窗口隐藏后采集继续，在 Windows 任务栏的隐藏图标中找到绿色柱状图，右键打开工作台或退出。点击窗口 × 会退出程序。程序不会设置开机自启。采集可暂停，后台不自动卸载模型。
