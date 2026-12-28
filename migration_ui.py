@@ -89,7 +89,7 @@ class Migration:
         button(line,"预览并安装",lambda:self.plan("install"))
         tk.Label(line,text="跨后端仅迁移单文件 GGUF",bg="white",fg=teal).pack(side="left")
         line=row(install)
-        self.version_box=ttk.Combobox(line,state="readonly",width=28)
+        self.version_box=ttk.Combobox(line,state="readonly",width=33)
         self.version_box.pack(side="left",padx=(0,8))
         button(line,"刷新版本",self.reload_versions)
         button(line,"回滚到此版本",lambda:self.plan("rollback"))
@@ -144,7 +144,7 @@ class Migration:
             if op=="check":
                 self.run(lambda:report_text(p.dependencies(settings["ports"])))
                 return
-            mode=self.migrate_mode.get()
+            label=mode=self.migrate_mode.get()
             mode="native" if mode=="原样恢复" else mode
             source=self.bundle.get().strip()
             folders={name:path.get().strip() for name,(enabled,path) in self.src_paths.items() if enabled.get()}
@@ -189,7 +189,7 @@ class Migration:
                     done=self.built
                 else:
                     ports=meta["settings"]["ports"]
-                    msg+=f"{self.migrate_mode.get()} → {p.workspace(dest) / 'current'}\n{ports}\n将替换工作台端口与规则，保留旧版本。"
+                    msg+=f"{label} → {p.workspace(dest) / 'current'}\n{ports}\n将替换工作台端口与规则，保留旧版本。"
                     if mode!="native":
                         msg+="\n仅导入单文件 GGUF，跳过其他权重和原生模板。"
                     msg+="\n确认来源可信且已关闭相关服务？"

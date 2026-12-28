@@ -31,7 +31,7 @@ MIB=1024**2
 
 
 def stamp():
-    return datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex[:6]
+    return datetime.datetime.now().strftime("%Y%m%d-%H%M%S_%f")+"-"+uuid.uuid4().hex[:6]
 
 
 def readable(size):
@@ -369,7 +369,7 @@ def install(parent,source,mode,previous_settings,expected,progress=lambda *a:Non
 def versions(parent):
     base=workspace(parent)
     return sorted([d.name for d in (base/"versions").glob("*") if d.is_dir() and
-        re.fullmatch(r"\d{8}-\d{6}-[a-f0-9]{6}",d.name) and (d/INDEX).is_file()],reverse=True)
+        re.fullmatch(r"\d{8}-\d{6}(?:_\d{6})?-[a-f0-9]{6}",d.name) and (d/INDEX).is_file()],reverse=True)
 
 
 def rollback(parent,version,previous_settings):

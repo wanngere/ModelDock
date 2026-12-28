@@ -111,6 +111,20 @@ class PackageTests(unittest.TestCase):
         self.assertEqual((cur/"llama/demo.gguf").read_bytes(),self.weight.read_bytes())
         self.assertEqual(len(p.versions(self.root)),1)
 
+    def test_latest_within_one_second(self):
+        from datetime import datetime
+        from types import SimpleNamespace
+        pkg=self.build()
+        with patch("portable.datetime.datetime") as clock, patch("portable.uuid.uuid4") as uid:
+            clock.now.side_effect=[datetime(2026,1,1,12,0,0,n) for n in range(12)]
+            uid.side_effect=[SimpleNamespace(hex=f"{999999-i}") for i in range(12)]
+            self.apply(pkg)
+            cur,last,_=self.apply(pkg,STUDIO)
+        version=p.versions(self.root)[0]
+        self.assertEqual(version,last.name)
+        p.rollback(self.root,version,settings())
+        self.assertTrue((cur/"llama/demo.gguf").is_file())
+
     def test_rename_failure(self):
         pkg=self.build()
         cur,_,_=self.apply(pkg)
