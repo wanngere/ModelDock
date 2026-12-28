@@ -66,7 +66,7 @@ class Dashboard:
         if self.live and not self.future and time.monotonic()>=getattr(self,"due",0):
             self.future=self.sensor.submit(core.gpu)
             self.due=time.monotonic()+(10 if self.error and self.latest==0 and hasattr(self,'due') else 2)
-        self.after(250,self.tick)
+        self.tick_job=self.after(250,self.tick)
 
     def background(self):
         if os.name!="nt":

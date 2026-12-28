@@ -77,9 +77,10 @@ class Dock(Hub, Dashboard, tk.Tk):
         else:
             if self.tray:
                 self.tray.stop()
-            self.sensor.shutdown(False)
+            self.sensor.shutdown(wait=True)
             self.history.db.close()
-            self.pool.shutdown(False)
+            self.after_cancel(self.tick_job)
+            self.pool.shutdown(wait=True)
             self.destroy()
 
     def show(self, text, state="已完成"):

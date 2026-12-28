@@ -1,3 +1,4 @@
+import gc
 import os
 import unittest
 from unittest.mock import patch
@@ -75,6 +76,7 @@ class Cases(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("DISPLAY") or os.name=="nt","requires display")
     def test_ui(self):
+        self.addCleanup(gc.collect)
         import app
         window = app.Dock()
         try:
@@ -83,6 +85,4 @@ class Cases(unittest.TestCase):
                 window.update()
                 self.assertEqual(window.titlebar.cget("text"),app.pages[i][0])
         finally:
-            for job in window.tk.call("after","info"):
-                window.after_cancel(job)
             window.close()

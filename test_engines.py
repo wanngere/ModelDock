@@ -1,3 +1,4 @@
+import gc
 import os
 import unittest
 from unittest.mock import patch
@@ -76,6 +77,7 @@ class EngineTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("DISPLAY") or os.name=="nt","requires display")
     def test_hub(self):
+        self.addCleanup(gc.collect)
         from app import Dock
         from metrics import History
         with patch("dashboard.metrics.History",side_effect=lambda:History(":memory:")):
@@ -88,6 +90,4 @@ class EngineTests(unittest.TestCase):
             window.manage("unload")
             self.assertIn("刷新",window.feedback.get())
         finally:
-            for job in window.tk.call("after","info"):
-                window.after_cancel(job)
             window.close()

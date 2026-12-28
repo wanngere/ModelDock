@@ -1,3 +1,4 @@
+import gc
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,6 +51,7 @@ class VisualTests(unittest.TestCase):
     @patch("core.gpu",return_value=[(8192,4096),(16384,4096)])
     @patch("dashboard.metrics.History",side_effect=lambda:History(":memory:"))
     def test_live_and_compare(self,history,gpu):
+        self.addCleanup(gc.collect)
         from app import Dock
         d=Dock()
         d.page(6)
