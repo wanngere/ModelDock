@@ -9,6 +9,7 @@ from engines import PORTS
 from policy_ui import Policies
 from lab_ui import Lab
 from migration_ui import Migration
+from health_ui import HealthUI
 from workbench import Overview, style_ui
 
 navy, paper, ink, teal = "#132536", "#f2f6f8", "#183246", "#00766c"
@@ -23,7 +24,7 @@ pages = [
 
 pages.extend([("实时显存",""),("性能对比",""),("模型中心",""),("资源总览","")])
 
-class Dock(Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
+class Dock(HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ModelDock   /   本地模型工作台")
@@ -41,7 +42,7 @@ class Dock(Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
         tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(20,2))
-        tk.Label(bar, text="LOCAL AI    /    0.6", bg=navy, fg="#70decb").pack(pady=(0,10))
+        tk.Label(bar, text="LOCAL AI    /    0.7", bg=navy, fg="#70decb").pack(pady=(0,10))
         self.tabs = []
         for j,i in enumerate([9,8,6,1,7,4,0,2,3,5]):
             name=pages[i][0]
@@ -120,11 +121,14 @@ class Dock(Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
         self.clock.since.clear()
         self.busy = True
         self.show("大文件校验和首次模型加载可能需要几分钟。","正在运行…")
+        self.audit_progress=""
         task = self.pool.submit(fn)
         def poll():
             if self.current==5:
                 self.poll_migration()
             if not task.done():
+                if self.current==3 and self.audit_progress:
+                    self.status.config(text=self.audit_progress)
                 self.after(100,poll)
                 return
             self.busy = False
@@ -164,35 +168,15 @@ class Dock(Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
             widget.destroy()
         self.titlebar.config(text=pages[i][0])
         self.desc.config(text=pages[i][1])
-        self.show(["点击「开始诊断」获取本机数据。","保护名单填写完整模型名，用英文逗号隔开。\n当前任务无法可靠识别，请先确认模型空闲。",
-                   "快速扫描仅筛选大小相同的候选。深度查重将读取候选文件计算 SHA-256，不删除文件。",
-                   "请刷新并选择本地模型。推理测试会加载模型，请自行先断网。",
-                   "请刷新并选择本地对话模型。测试不会执行真实工具，也不读取聊天记录。",
-                   f"当前源目录\n{c.STORE}\n\n迁移前请暂停下载。备份包含模型中的自定义提示词，分享前请核对权限。"][i],"就绪")
+        if i in (0,3):
+            return self.health_panel(i==3)
+        self.show("快速扫描仅筛选大小相同的候选。深度查重将读取候选文件计算 SHA-256，不删除文件。","就绪")
         def button(label, fn):
             tk.Button(self.box,text=label,command=fn,bg=teal,fg="white",bd=0,padx=13,pady=8).pack(side="left",padx=4)
-        if i==0:
-            button("开始诊断",lambda:self.run(c.diagnose))
         if i==2:
             button("快速扫描",lambda:self.run(c.inventory))
             button("深度查重",lambda:self.run(lambda:c.inventory(deep=True)))
             button("追加目录并查重",self.extra)
-        if i==3:
-            combo = ttk.Combobox(self.box,textvariable=self.model,width=23)
-            combo.pack(side="left")
-            def loaded(names):
-                combo["values"] = names
-                self.model.set(names[0] if names else "")
-                self.show("\n".join(names) or "模型列表为空。")
-            button("刷新",lambda:self.run(lambda:[m["name"] for m in c.api("tags")["models"]],loaded))
-            def test(fn):
-                name = self.model.get().strip()
-                if name:
-                    self.run(lambda:fn(name))
-                else:
-                    self.show("请先刷新模型列表。","等待选择")
-            button("校验文件",lambda:test(c.offline))
-            button("校验并推理",lambda:test(lambda n:c.offline(n,True)))
 
     def extra(self):
         directory = filedialog.askdirectory()

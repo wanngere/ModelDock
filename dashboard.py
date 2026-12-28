@@ -98,7 +98,7 @@ class Dashboard:
             def ready(icon):
                 icon.visible=True
                 self.events.put("ready")
-            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.6",pystray.Menu(
+            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.7",pystray.Menu(
                 pystray.MenuItem("打开工作台",open_app,default=True),pystray.MenuItem("退出",quit_app)))
             self.tray.run_detached(ready)
         except Exception:

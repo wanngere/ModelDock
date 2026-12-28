@@ -28,7 +28,8 @@ class Model:
 
 
 class Client:
-    def __init__(self, backend, port):
+    def __init__(self, backend, port, auth=True):
+        self.auth = auth
         if backend not in PORTS or not 1 <= int(port) <= 65535:
             raise ValueError("请检查后端和端口号")
         self.backend, self.port = backend, int(port)
@@ -38,7 +39,7 @@ class Client:
                                           timeout=4 if payload is None else 180)
         headers = {"Content-Type": "application/json"}
         token = None if self.backend == OLLAMA else os.getenv("LM_API_TOKEN" if self.backend == STUDIO else "LLAMA_API_KEY")
-        if token:
+        if token and self.auth:
             headers["Authorization"] = "Bearer " + token
         try:
             conn.request("GET" if payload is None else "POST", path,
