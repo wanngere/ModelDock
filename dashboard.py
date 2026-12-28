@@ -11,7 +11,7 @@ ink="#162d45"
 teal="#007567"
 muted="#587087"
 white="#ffffff"
-font="Microsoft YaHei UI"
+font="Microsoft YaHei UI" if os.name=="nt" else "Noto Sans CJK SC"
 
 
 def stamp(t):
@@ -69,6 +69,11 @@ class Dashboard:
             self.future=self.sensor.submit(core.gpu)
             self.due=time.monotonic()+(10 if self.error and self.latest==0 and hasattr(self,'due') else 2)
         self.tick_job=self.after(250,self.tick)
+        if self.current==9:
+            self.update_home()
+        if self.current==4 and self.busy:
+            while not self.lab_progress.empty():
+                self.lab_note.set("正在测试 · "+self.lab_progress.get())
         if hasattr(self,"checking"):
             self.policy_tick()
 
@@ -93,7 +98,7 @@ class Dashboard:
             def ready(icon):
                 icon.visible=True
                 self.events.put("ready")
-            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.4",pystray.Menu(
+            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.5",pystray.Menu(
                 pystray.MenuItem("打开工作台",open_app,default=True),pystray.MenuItem("退出",quit_app)))
             self.tray.run_detached(ready)
         except Exception:

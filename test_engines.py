@@ -83,6 +83,7 @@ class EngineTests(unittest.TestCase):
         with patch("dashboard.metrics.History",side_effect=lambda:History(":memory:")):
             window = Dock()
         try:
+            window.page(8)
             item=Model(STUDIO,1234,"tiny","loaded","x")
             window.populate(([item],["ok"]),item)
             self.assertEqual(window.listing.selection(),("0",))

@@ -5,7 +5,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 from threading import Event
-from dashboard import action, teal, ink, muted, white, stamp
+from dashboard import font, action, teal, ink, muted, white, stamp
 from hub import table
 from scheduler import Policy, IdleClock, choose, snapshot, execute
 
@@ -260,7 +260,7 @@ class Policies:
     def policy_page(self):
         self.titlebar.config(text="显存调度")
         self.desc.config(text="单张 NVIDIA 显卡   /   按后端连接估算闲置，约每 6 秒检查。自动释放仅本次会话有效。")
-        tk.Label(self.panel,textvariable=self.scheduler_info,bg=white,fg=teal,font=("Microsoft YaHei UI",11,"bold"),
+        tk.Label(self.panel,textvariable=self.scheduler_info,bg=white,fg=teal,font=(font,11,"bold"),
                  anchor="w",padx=12,pady=9,wraplength=650).pack(fill="x")
         line=tk.Frame(self.panel,bg=white,pady=6)
         line.pack(fill="x")

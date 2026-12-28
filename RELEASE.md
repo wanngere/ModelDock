@@ -1,11 +1,12 @@
-## ModelDock v0.4 · Windows 11 x64
+## ModelDock v0.5 · Windows 11 x64
 
-下载 **ModelDock-0.4-win-x64.exe**，退出旧版后直接运行，保留历史数据。无需安装 Python。程序未签名，可用 PowerShell 的 `Get-FileHash .\ModelDock-0.4-win-x64.exe` 核对 SHA256SUMS.txt。
+下载 **ModelDock-0.5-win-x64.exe**，退出旧版后双击运行，保留原有历史数据。无需安装 Python。程序未签名，可使用 PowerShell 的 `Get-FileHash .\ModelDock-0.5-win-x64.exe` 核对 SHA256SUMS.txt。
 
-- 统一调度 Ollama、LM Studio 和 llama.cpp 路由模式的驻留实例，支持预览计划、保护名单和执行后复测。
-- 新增逐实例闲置释放，默认关闭。可选择仅在预留不足时执行。应用预算按进程名称匹配，支持软预留和超额提示。
-- 在「显存调度」查看最近 200 条操作记录。更新规则或重启后需要重新开启自动释放。
+### 本次更新
 
-调度需要单张 NVIDIA 显卡和 nvidia-smi。预算不会硬性限制进程。活动判断依赖连接采样，可能漏掉短请求或应用内部推理。请仅对可中断实例开启自动释放。未报告的应用占用按全额预留。
+- 新增资源总览，展示 CPU、内存、显存、磁盘、本机推理服务和调度规则。调整导航、表格、选项卡和状态色。
+- Agent 测试接入 Ollama、LM Studio 与 llama.cpp。通过两轮模拟库存工具调用检查参数传递及最终回答。
+- 5 项固定用例各 20 分，展示失败原因，保留最近 100 次报告，可导出 JSON。
+- 可单独检查本机 MCP 服务的 Streamable HTTP 握手、工具发现、分页和输入结构。不会调用外部工具。
 
-已用真实 llama.cpp 服务和模拟显存压力验证闲置卸载。Ollama 和 LM Studio 采用模拟测试，尚未在 Windows 11 真机和 NVIDIA 实卡上验证。
+模型评分反映所选模型与后端在固定任务上的表现。MCP 服务检查仅支持本机免鉴权端点，不含 stdio 传输和实际工具执行。使用 llama.cpp 与 Qwen2.5-0.5B-Instruct、Python FastMCP 进行了实测。未在 Windows 11 实机、NVIDIA 实卡或真实 LM Studio、Ollama 服务上完成这一版的全链路验证。

@@ -3,32 +3,34 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from concurrent.futures import ThreadPoolExecutor
 import core as c
-from dashboard import Dashboard
+from dashboard import Dashboard, font
 from hub import Hub
 from engines import PORTS
 from policy_ui import Policies
+from lab_ui import Lab
+from workbench import Overview, style_ui
 
 navy, paper, ink, teal = "#132536", "#f2f6f8", "#183246", "#00766c"
-font = "Microsoft YaHei UI"
 pages = [
     ("部署诊断", "检查本机服务、显卡与驻留模型，定位推理变慢的可能原因。"),
     ("显存调度", "为下一个任务预留空间。规划仅支持单张 NVIDIA 显卡。"),
     ("模型文件", "扫描 Ollama、LM Studio、Hugging Face 和 ComfyUI 默认目录。"),
     ("离线验收", "先验证模型文件，再断开外部网络，保留本机回环连接进行推理。"),
-    ("Agent 测试", "发送两个固定测试请求，检查结构化输出和模拟工具参数。"),
+    ("Agent 测试", "多轮调用与 MCP 服务检查。"),
     ("迁移复现", "备份整个 Ollama 模型库与版本信息。恢复到新目录，不覆盖原库。")]
 
 
-pages.extend([("实时显存",""),("性能对比",""),("模型中心","")])
+pages.extend([("实时显存",""),("性能对比",""),("模型中心",""),("资源总览","")])
 
-class Dock(Policies, Hub, Dashboard, tk.Tk):
+class Dock(Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ModelDock   /   本地模型工作台")
-        self.geometry("1100x740")
+        self.geometry("1140x770")
         self.minsize(900, 620)
         self.configure(bg=paper)
         self.option_add("*Font", (font, 10))
+        style_ui(self)
         self.pool = ThreadPoolExecutor(1)
         self.busy = False
         self.model = tk.StringVar()
@@ -37,16 +39,16 @@ class Dock(Policies, Hub, Dashboard, tk.Tk):
         bar = tk.Frame(self, bg=navy, width=198)
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
-        tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(32,4))
-        tk.Label(bar, text="WORKSPACE    /    0.4", bg=navy, fg="#70decb").pack(pady=(0,16))
+        tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(20,2))
+        tk.Label(bar, text="LOCAL AI    /    0.5", bg=navy, fg="#70decb").pack(pady=(0,10))
         self.tabs = []
-        for j,i in enumerate([8,6,7,0,1,2,3,4,5]):
+        for j,i in enumerate([9,8,6,1,7,4,0,2,3,5]):
             name=pages[i][0]
-            b = tk.Button(bar,text=f"  0{j+1}     {name}",anchor="w",relief="flat",bd=0,
-                          bg=navy,fg="white",pady=5,command=lambda i=i:self.page(i))
+            b = tk.Button(bar,text=f"  {j+1:02}     {name}",anchor="w",relief="flat",bd=0,
+                          bg=navy,fg="white",pady=4,command=lambda i=i:self.page(i))
             b.pack(fill="x", padx=10,pady=2)
             self.tabs.append((i,b))
-        tk.Label(bar,text="127.0.0.1   /   LOCAL",bg=navy,fg="#adc0cd").pack(side="bottom",pady=26)
+        tk.Label(bar,text="127.0.0.1   /   LOCAL",bg=navy,fg="#adc0cd").pack(side="bottom",pady=12)
         tk.Button(bar,text="转入后台",bg="#254052",fg="white",bd=0,pady=8,command=self.background).pack(side="bottom",fill="x",padx=14)
         body = tk.Frame(self,bg=paper)
         body.pack(fill="both",expand=True,padx=28,pady=24)
@@ -71,8 +73,9 @@ class Dock(Policies, Hub, Dashboard, tk.Tk):
         self.current=0
         ttk.Style().configure("Treeview",rowheight=32,background="white",foreground=ink)
         self.start_monitor()
+        self.init_home()
         self.start_policy()
-        self.page(8)
+        self.page(9)
 
     def close(self):
         if self.busy:
@@ -87,6 +90,9 @@ class Dock(Policies, Hub, Dashboard, tk.Tk):
             self.destroy()
 
     def show(self, text, state="已完成"):
+        if self.current==4:
+            self.lab_note.set("正在测试，请稍候…" if state.startswith("正在") else text[:150])
+            return
         if self.current==8:
             self.feedback.set("正在请求本机服务…" if state.startswith("正在") else text[:95])
             return
@@ -116,6 +122,8 @@ class Dock(Policies, Hub, Dashboard, tk.Tk):
                 self.after(100,poll)
                 return
             self.busy = False
+            if self.current==4:
+                self.lab_model.config(state="readonly")
             try:
                 (done or self.show)(task.result())
             except Exception as e:
@@ -132,8 +140,12 @@ class Dock(Policies, Hub, Dashboard, tk.Tk):
             child.destroy()
         self.panel.pack_forget()
         self.legacy.pack_forget()
-        if i>=6 or i==1:
+        if i>=6 or i in (1,4):
             self.panel.pack(fill="both",expand=True)
+            if i==9:
+                return self.overview()
+            if i==4:
+                return self.lab_page()
             if i==1:
                 return self.policy_page()
             if i==8:
@@ -157,7 +169,7 @@ class Dock(Policies, Hub, Dashboard, tk.Tk):
             button("快速扫描",lambda:self.run(c.inventory))
             button("深度查重",lambda:self.run(lambda:c.inventory(deep=True)))
             button("追加目录并查重",self.extra)
-        if i in (3,4):
+        if i==3:
             combo = ttk.Combobox(self.box,textvariable=self.model,width=23)
             combo.pack(side="left")
             def loaded(names):
@@ -171,11 +183,8 @@ class Dock(Policies, Hub, Dashboard, tk.Tk):
                     self.run(lambda:fn(name))
                 else:
                     self.show("请先刷新模型列表。","等待选择")
-            if i==3:
-                button("校验文件",lambda:test(c.offline))
-                button("校验并推理",lambda:test(lambda n:c.offline(n,True)))
-            else:
-                button("运行测试",lambda:test(c.agent))
+            button("校验文件",lambda:test(c.offline))
+            button("校验并推理",lambda:test(lambda n:c.offline(n,True)))
         if i==5:
             button("备份模型库",lambda:self.move(False))
             button("从备份恢复",lambda:self.move(True))
