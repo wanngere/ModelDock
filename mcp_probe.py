@@ -82,7 +82,7 @@ class LocalMCP:
 
     def inspect(self):
         info=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},
-            "clientInfo":{"name":"ModelDock","version":"0.7"}})
+            "clientInfo":{"name":"ModelDock","version":"0.8"}})
         self.version=info.get("protocolVersion")
         if self.version not in VERSIONS:
             raise ValueError("协议协商失败，未识别服务端版本")

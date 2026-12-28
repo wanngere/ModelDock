@@ -18,7 +18,7 @@ import core
 from engines import PORTS, OLLAMA, STUDIO, LLAMA, Client
 from scheduler import Policy
 
-VERSION="0.7"
+VERSION="0.8"
 FORMAT="ModelDock-1"
 INDEX="ModelDock.json"
 ROOTS={OLLAMA:"ollama", STUDIO:"lmstudio", LLAMA:"llama"}
