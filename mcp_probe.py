@@ -4,6 +4,8 @@ import json
 import re
 import time
 
+from portable import VERSION
+
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 LIMIT = 2 * 1024 * 1024
 
@@ -82,7 +84,7 @@ class LocalMCP:
 
     def inspect(self):
         info=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},
-            "clientInfo":{"name":"ModelDock","version":"0.8"}})
+            "clientInfo":{"name":"ModelDock","version":VERSION}})
         self.version=info.get("protocolVersion")
         if self.version not in VERSIONS:
             raise ValueError("协议协商失败，未识别服务端版本")
