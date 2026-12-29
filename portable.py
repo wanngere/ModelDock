@@ -6,6 +6,7 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import ntpath
 import os
 import platform
 import re
@@ -38,12 +39,17 @@ def readable(size):
     return f"{size/1024**3:.2f} GiB" if size>=1024**3 else f"{size/MIB:.2f} MiB"
 
 
+def reserved(part):
+    fn=getattr(ntpath,"isreserved",None)
+    return fn(part) if fn else PureWindowsPath(part).is_reserved()
+
+
 def safe(name):
     if not isinstance(name,str) or not name or len(name)>1024:
         raise ValueError("无效的包内路径")
     parts=name.split("/")
     if parts[0] not in ALLOWED or any(
-        not part or part.endswith((" ",".")) or PureWindowsPath(part).is_reserved() or
+        not part or part.endswith((" ",".")) or reserved(part) or
         re.search(r'[\\:*?"<>|\x00-\x1f]',part) for part in parts):
         raise ValueError("不兼容的包内路径  "+name)
     return PurePosixPath(name)
