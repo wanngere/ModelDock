@@ -27,6 +27,8 @@ jobs:
       - name: Run full Windows suite including Tk UI
         shell: python
         run: |
+          import os, sys
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
           import unittest
           from portable import VERSION
           if VERSION != "0.9.1":
