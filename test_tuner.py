@@ -1,9 +1,13 @@
+import gc
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -915,6 +919,95 @@ class TestDeliveryAndRegression(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+class TestTunerUI(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("DISPLAY") or os.name == "nt", "requires display")
+    def test_ui_page_lifecycle_and_review_flow(self):
+        from app import Dock
+        from metrics import History
+        import tuner
+
+        self.addCleanup(gc.collect)
+        with patch("dashboard.metrics.History", side_effect=lambda: History(":memory:")):
+            w = Dock()
+        try:
+            w.page(10)
+            w.update()
+            self.assertEqual(w.current, 10)
+            self.assertTrue(hasattr(w, "tuner_store"))
+            self.assertTrue(hasattr(w, "tuner_tabs"))
+            self.assertEqual(w.tuner_tabs.index("end"), 4)
+
+            # Save a new profile via UI
+            w.tuner_name.set("SQL 专家")
+            w.tuner_sys.delete("1.0", "end")
+            w.tuner_sys.insert("1.0", "只输出 MySQL 8 SQL，不闲聊。")
+            w.tuner_save_profile()
+            profiles = w.tuner_store.list_profiles()
+            self.assertTrue(any(p["name"] == "SQL 专家" for p in profiles))
+            prof = next(p for p in profiles if p["name"] == "SQL 专家")
+
+            # Store a synthetic completed dev run and load it in Tab 3
+            case = prof["cases"][0] if prof["cases"] else tuner.validate_case({
+                "id": "u1", "group_id": "ug1", "split": "dev", "title": "测试题",
+                "prompt": "写建表SQL", "rules": {"must_include": ["CREATE"]},
+                "required_checks": ["must_include[0]"], "comparison": {"mode": "rules_only"},
+            })
+            ds = tuner.freeze_dataset(prof["dataset_id"], 1, [case])
+            w.tuner_store.save_dataset(ds)
+            plan = tuner.build_plan(prof, ds, mode="quick_ab", repeat_count=1, seeds=[42])
+            snap = tuner.build_snapshot(plan, prof, ds, {"backend": "Ollama", "model": "qwen:7b", "digest": "sha256:1"})
+            w.tuner_store.save_snapshot(snap)
+            obs_a = tuner.evaluate_observation(
+                {"run_id": "ui-run-1", "case_id": case["id"], "split": "dev", "title": case["title"],
+                 "prompt": case["prompt"], "repeat_index": 0, "arm_id": "A", "attempt": 1, "status": "done",
+                 "text": "废话", "thinking": "", "error": "", "truncated": False, "seconds": 0.5}, case, {}
+            )
+            obs_d = tuner.evaluate_observation(
+                {"run_id": "ui-run-1", "case_id": case["id"], "split": "dev", "title": case["title"],
+                 "prompt": case["prompt"], "repeat_index": 0, "arm_id": "D", "attempt": 1, "status": "done",
+                 "text": "CREATE TABLE t(id INT); INDEX (device_id, created_at)", "thinking": "",
+                 "error": "", "truncated": False, "seconds": 0.6}, case, {}
+            )
+            for o in (obs_a, obs_d):
+                w.tuner_store.save_observation(o)
+            summary = tuner.summarize_run(plan, [obs_a, obs_d], [])
+            w.tuner_store.save_run({
+                "id": "ui-run-1", "profile_id": prof["id"], "profile_name": prof["name"],
+                "profile_version": prof["version"], "snapshot_id": snap["id"],
+                "purpose": "dev", "status": "completed", "created_at": int(time.time()),
+                "parallel_weight": False, "summary": summary,
+            })
+
+            w.tuner_reload_runs("ui-run-1")
+            w.update()
+            # Toggle blind mode & parallel weight, save human review
+            w.tuner_blind.set(True)
+            w.tuner_render_run()
+            w.tuner_eval_tree.selection_set(w.tuner_eval_tree.get_children()[0])
+            w.tuner_select_obs()
+            w.tuner_rev_a.set("40")
+            w.tuner_rev_d.set("95")
+            w.tuner_rev_win.set("D")
+            w.tuner_rev_note.set("增强版更准确")
+            w.tuner_save_review()
+            self.assertEqual(len(w.tuner_store.list_reviews("ui-run-1")), 1)
+            w.tuner_parallel.set(True)
+            w.tuner_toggle_parallel()
+            self.assertTrue(w.tuner_store.get_run("ui-run-1")["parallel_weight"])
+
+            # Verify suggest button disabled on independent_test run
+            w.tuner_store.save_run({
+                "id": "ui-run-test", "profile_id": prof["id"], "profile_name": prof["name"],
+                "profile_version": prof["version"], "snapshot_id": snap["id"],
+                "purpose": "independent_test", "status": "completed", "created_at": int(time.time()) + 1,
+                "parallel_weight": False, "summary": summary,
+            })
+            w.tuner_reload_runs("ui-run-test")
+            self.assertEqual(str(w.tuner_suggest_btn["state"]), "disabled")
+        finally:
+            w.close()
 
 
 if __name__ == "__main__":

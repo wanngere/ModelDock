@@ -11,6 +11,7 @@ from lab_ui import Lab
 from migration_ui import Migration
 from health_ui import HealthUI
 from library_ui import LibraryUI
+from tuner_ui import TunerUI
 from workbench import Overview, style_ui
 
 navy, paper, ink, teal = "#132536", "#f2f6f8", "#183246", "#00766c"
@@ -23,9 +24,10 @@ pages = [
     ("迁移复现", "备份整个 Ollama 模型库与版本信息。恢复到新目录，不覆盖原库。")]
 
 
-pages.extend([("实时显存",""),("性能对比",""),("模型中心",""),("资源总览","")])
+pages.extend([("实时显存",""),("性能对比",""),("模型中心",""),("资源总览",""),
+              ("能力优化","免训练领域适配、隔离评测与交付回归。")])
 
-class Dock(LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
+class Dock(TunerUI, LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ModelDock   /   本地模型工作台")
@@ -43,9 +45,9 @@ class Dock(LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboa
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
         tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(20,2))
-        tk.Label(bar, text="LOCAL AI    /    0.8", bg=navy, fg="#70decb").pack(pady=(0,10))
+        tk.Label(bar, text="LOCAL AI    /    0.9", bg=navy, fg="#70decb").pack(pady=(0,10))
         self.tabs = []
-        for j,i in enumerate([9,8,6,1,7,4,0,2,3,5]):
+        for j,i in enumerate([9,8,6,1,7,4,10,0,2,3,5]):
             name=pages[i][0]
             b = tk.Button(bar,text=f"  {j+1:02}     {name}",anchor="w",relief="flat",bd=0,
                           bg=navy,fg="white",pady=4,command=lambda i=i:self.page(i))
@@ -79,6 +81,7 @@ class Dock(LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboa
         self.init_home()
         self.start_policy()
         self.init_migration()
+        self.init_tuner()
         self.page(9)
 
     def close(self):
@@ -95,6 +98,9 @@ class Dock(LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboa
             self.destroy()
 
     def show(self, text, state="已完成"):
+        if self.current==10:
+            self.tuner_status.set(f"{state} · {text[:140]}" if state.startswith("正在") else text[:160])
+            return
         if self.current==2:
             self.lib_progress=""
             self.lib_status.set(state)
@@ -133,6 +139,8 @@ class Dock(LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboa
         def poll():
             if self.current==5:
                 self.poll_migration()
+            if self.current==10:
+                self.poll_tuner()
             if not task.done():
                 if self.current==2 and self.lib_progress:
                     self.lib_status.set(self.lib_progress)
@@ -162,6 +170,8 @@ class Dock(LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboa
         self.legacy.pack_forget()
         if i>=6 or i in (1,2,4,5):
             self.panel.pack(fill="both",expand=True)
+            if i==10:
+                return self.tuner_page()
             if i==2:
                 return self.library_page()
             if i==5:
