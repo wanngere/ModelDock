@@ -79,21 +79,22 @@ class TunerUI:
         r1 = tk.Frame(top, bg=white)
         r1.pack(fill="x")
         text(r1, "基座模型", ink, 9, True).pack(side="left", padx=(0, 6))
-        self.tuner_model = ttk.Combobox(r1, state="readonly", width=28)
-        self.tuner_model.pack(side="left", padx=(0, 6))
+        self.tuner_model = ttk.Combobox(r1, state="readonly", width=20)
+        self.tuner_model.pack(side="left", padx=(0, 6), fill="x", expand=True)
         self.tuner_model.bind("<<ComboboxSelected>>", lambda _: self._tuner_on_model_change())
         action(r1, "刷新模型", self.tuner_scan_models)
         text(r1, "当前方案", ink, 9, True).pack(side="left", padx=(12, 6))
         self.tuner_prof_box = ttk.Combobox(r1, state="readonly", width=20)
-        self.tuner_prof_box.pack(side="left", padx=(0, 6))
+        self.tuner_prof_box.pack(side="left", padx=(0, 6), fill="x", expand=True)
         self.tuner_prof_box.bind("<<ComboboxSelected>>", lambda _: self._tuner_pick_profile())
         for lbl, fn in [("新建", self.tuner_new_profile), ("保存", self.tuner_save_profile),
                         ("删除", self.tuner_delete_profile), ("导入", self.tuner_import_json), ("导出", self.tuner_export_json)]:
-            ttk.Button(r1, text=lbl, command=fn).pack(side="left", padx=2)
+            style = {"保存":"Accent.TButton", "删除":"Danger.TButton"}.get(lbl, "TButton")
+            ttk.Button(r1, text=lbl, command=fn, style=style).pack(side="left", padx=2)
 
         # 4-tab Notebook
         self.tuner_tabs = ttk.Notebook(self.panel)
-        self.tuner_tabs.pack(fill="both", expand=True)
+
         tab1, tab2, tab3, tab4 = [tk.Frame(self.tuner_tabs, bg=white, padx=10, pady=8) for _ in range(4)]
         for frame, name in [(tab1, " 1. 想法与方案 "), (tab2, " 2. 领域测试集 "),
                             (tab3, " 3. 对照评测与复核 "), (tab4, " 4. 固化交付与回归 ")]:
@@ -107,17 +108,18 @@ class TunerUI:
 
         # Bottom status bar
         bar = tk.Frame(self.panel, bg=PAPER)
-        bar.pack(fill="x", pady=(6, 0))
+        bar.pack(side="bottom",fill="x", pady=(6, 0))
         ttk.Button(bar, text="导出评测报告 JSON", command=self.tuner_export_report).pack(side="right")
-        ttk.Button(bar, text="停止", command=self.tuner_stop).pack(side="right", padx=(0, 6))
+        ttk.Button(bar, text="停止", style="Danger.TButton", command=self.tuner_stop).pack(side="right", padx=(0, 6))
         tk.Label(bar, textvariable=self.tuner_status, bg=PAPER, fg=ink, anchor="w", justify="left",
                  wraplength=600).pack(side="left", fill="x", expand=True)
 
+        self.tuner_tabs.pack(fill="both", expand=True)
         self._tuner_refresh_profiles()
         if self.inventory[0]:
             self._tuner_fill_models(self.inventory)
-        elif self.home_status:
-            self._tuner_fill_models(self.home_status)
+        else:
+            self._tuner_fill_models(self.home_status or self.inventory)
 
     # ------------------------------------------------------------------ Tab 1
     def _build_tab_profile(self, parent):
@@ -143,25 +145,26 @@ class TunerUI:
         body = tk.Frame(parent, bg=white)
         body.pack(fill="both", expand=True)
         left = tk.Frame(body, bg=white)
-        left.pack(side="left", fill="both", expand=True, padx=(0, 10))
-        right = tk.Frame(body, bg=white, width=230)
+        right = tk.Frame(body, bg=white, width=244)
         right.pack(side="right", fill="y")
+        ttk.Separator(body, orient="vertical").pack(side="right",fill="y",padx=14)
+        left.pack(side="left", fill="both", expand=True)
         right.pack_propagate(False)
 
-        text(left, "系统指令 (System Prompt)", ink, 9, True).pack(anchor="w")
-        self.tuner_sys = ScrolledText(left, height=7, wrap="word", font=(font, 9))
+        text(left, "系统指令  /  System Prompt", ink, 9, True).pack(anchor="w")
+        self.tuner_sys = ScrolledText(left, padx=12, pady=10, spacing2=4, height=7, wrap="word", font=(font, 9))
         self.tuner_sys.pack(fill="both", expand=True, pady=(2, 6))
         self.tuner_sys.bind("<<Modified>>", self._tuner_mark_dirty)
 
         fs_bar = tk.Frame(left, bg=white)
         fs_bar.pack(fill="x")
         text(fs_bar, "少样本示例 (Few-shot，最多 8 组)", ink, 9, True).pack(side="left")
-        ttk.Button(fs_bar, text="删除选中", command=self.tuner_del_fs).pack(side="right", padx=2)
+        ttk.Button(fs_bar, text="删除选中", style="Danger.TButton", command=self.tuner_del_fs).pack(side="right", padx=2)
         ttk.Button(fs_bar, text="+ 添加示例", command=self.tuner_add_fs).pack(side="right", padx=2)
         self.tuner_fs_tree = table(left, {"用户输入": 220, "期望回复": 240})
 
         # Right column: baked params vs eval-control params
-        text(right, "模型固化参数", teal, 9, True).pack(anchor="w", pady=(0, 4))
+        text(right, "模型固化参数", teal, 10, True).pack(anchor="w", pady=(0, 4))
         self.tuner_pvars = {}
         for key, label in [("temperature", "temperature"), ("top_p", "top_p"),
                            ("repeat_penalty", "repeat_penalty"), ("num_ctx", "num_ctx")]:
@@ -171,9 +174,9 @@ class TunerUI:
             v = tk.StringVar(value=str(t.DEFAULT_PARAMS[key]))
             v.trace_add("write", lambda *_: self._tuner_set_dirty())
             self.tuner_pvars[key] = v
-            ttk.Entry(row, textvariable=v, width=10).pack(side="right")
+            ttk.Entry(row, textvariable=v, width=10, justify="right").pack(side="right")
 
-        text(right, "评测控制参数（不固化）", muted, 9, True).pack(anchor="w", pady=(10, 4))
+        text(right, "评测控制参数（不固化）", teal, 10, True).pack(anchor="w", pady=(10, 4))
         for key, label in [("max_tokens", "max_tokens"), ("seed", "seed (可空)")]:
             row = tk.Frame(right, bg=white)
             row.pack(fill="x", pady=2)
@@ -181,7 +184,7 @@ class TunerUI:
             v = tk.StringVar(value=str(t.DEFAULT_PARAMS[key]))
             v.trace_add("write", lambda *_: self._tuner_set_dirty())
             self.tuner_pvars[key] = v
-            ttk.Entry(row, textvariable=v, width=10).pack(side="right")
+            ttk.Entry(row, textvariable=v, width=10, justify="right").pack(side="right")
         self.tuner_reason_hint = tk.Label(right, text="", bg=white, fg="#a85414", font=(font, 8), wraplength=215, justify="left")
         self.tuner_reason_hint.pack(anchor="w", pady=(8, 0))
 
@@ -193,7 +196,8 @@ class TunerUI:
         tk.Label(top, textvariable=self.tuner_ds_info, bg=white, fg=teal, font=(font, 9, "bold")).pack(side="left")
         for lbl, fn in [("冻结题集", self.tuner_freeze_ds), ("查重检查", self.tuner_check_leak),
                         ("按组划分 80/20", self.tuner_auto_split), ("删除题", self.tuner_del_case), ("+ 新增题", self.tuner_add_case)]:
-            ttk.Button(top, text=lbl, command=fn).pack(side="right", padx=2)
+            style = {"冻结题集":"Accent.TButton", "删除题":"Danger.TButton"}.get(lbl, "TButton")
+            ttk.Button(top, text=lbl, command=fn, style=style).pack(side="right", padx=2)
 
         pane = ttk.PanedWindow(parent, orient="horizontal")
         pane.pack(fill="both", expand=True)
@@ -298,8 +302,8 @@ class TunerUI:
                        command=self.tuner_render_run).pack(side="left", padx=4)
         ttk.Button(ctrl2, text="离线重算", command=self.tuner_rescore_current).pack(side="right")
 
-        # Compact single-row KPI summary bar
-        tk.Label(parent, textvariable=self.tuner_kpi, bg="#edf6f5", fg=teal, font=(font, 9, "bold"),
+        # Allow longer independent-test confidence intervals to wrap.
+        tk.Label(parent, textvariable=self.tuner_kpi, bg="#edf6f5", fg=teal, wraplength=940, justify="left", font=(font, 9, "bold"),
                  anchor="w", padx=8, pady=5).pack(fill="x", pady=(0, 6))
 
         # Vertical PanedWindow for 900x620 responsiveness
@@ -407,6 +411,8 @@ class TunerUI:
                 self.tuner_reg_target.current(0)
             self._tuner_on_model_change()
         else:
+            for box in (self.tuner_model, self.tuner_judge_box, self.tuner_reg_target):
+                box.set("未加载对话模型")
             self.tuner_status.set("未发现已加载对话模型，请先在模型中心加载并刷新。")
 
     def _tuner_selected_model(self, box=None):
@@ -579,7 +585,7 @@ class TunerUI:
     def _tuner_refill_fs(self):
         self.tuner_fs_tree.delete(*self.tuner_fs_tree.get_children())
         for i, fs in enumerate(self.tuner_profile.get("few_shots") or []):
-            self.tuner_fs_tree.insert("", "end", iid=str(i), values=(fs["user"][:60], fs["assistant"][:60]))
+            self.tuner_fs_tree.insert("", "end", iid=str(i), values=tuple(" ".join(fs[k].split())[:60] for k in ("user", "assistant")))
 
     def tuner_add_fs(self):
         if len(self.tuner_profile.get("few_shots") or []) >= 8:

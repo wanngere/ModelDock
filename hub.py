@@ -1,7 +1,8 @@
 """The unified runtime panel. Only explicit user actions contact local servers."""
 import tkinter as tk
 from tkinter import messagebox, ttk
-from dashboard import action, ink, teal, muted, white, stamp
+from dashboard import font, ink, teal, muted, white, stamp
+from studio import icon, PAPER
 from engines import Client, PORTS, discover
 
 STATES = {"loaded":"已加载","unloaded":"未加载","single":"单模型","loading":"加载中",
@@ -13,18 +14,28 @@ def table(parent, columns):
     frame.pack(fill="both",expand=True)
     tree = ttk.Treeview(frame,columns=list(columns),show="headings",height=3,selectmode="browse")
     for title,width in columns.items():
-        tree.heading(title,text=title)
+        tree.heading(title,text=title,anchor="w")
         tree.column(title,width=width,minwidth=70,anchor="w")
     scroll = ttk.Scrollbar(frame,command=tree.yview)
     scroll.pack(side="right",fill="y")
     horizontal = ttk.Scrollbar(frame,orient="horizontal",command=tree.xview)
-    horizontal.pack(side="bottom",fill="x")
-    tree.config(yscrollcommand=scroll.set,xscrollcommand=horizontal.set)
+    def set_horizontal(start, end):
+        horizontal.set(start, end)
+        if float(start) <= 0 and float(end) >= 1:
+            horizontal.pack_forget()
+        elif not horizontal.winfo_manager():
+            horizontal.pack(side="bottom",fill="x",before=tree)
+    tree.config(yscrollcommand=scroll.set,xscrollcommand=set_horizontal)
     tree.pack(fill="both",expand=True)
     return tree
 
 
 class Hub:
+    @staticmethod
+    def empty_hint(tree, key, label):
+        return tk.Label(tree, bg=white, fg=muted, font=(font,10), text=label,
+                        image=icon(tree,key,"#7e97b6",26),compound="left",padx=6)
+
     def runtime_page(self):
         self.titlebar.config(text="模型中心")
         self.desc.config(text="在本机启动所需服务，刷新后选择模型。llama.cpp 动态加载需要路由模式。")
@@ -38,14 +49,31 @@ class Hub:
             ttk.Entry(head,width=6,textvariable=var).pack(side="left",padx=(0,8))
         tk.Button(head,text="刷新全部",command=self.scan,bg=teal,fg=white,bd=0,
                   padx=12,pady=6).pack(side="right")
-        self.connections = tk.Label(self.panel,fg=muted,bg="#f2f6f8",wraplength=670,justify="left")
+        self.connections = tk.Label(self.panel,fg=muted,bg=PAPER,wraplength=760,justify="left")
         self.connections.pack(anchor="w",pady=6)
+        search = tk.Frame(self.panel,bg=white,padx=12,pady=9)
+        search.pack(fill="x")
+        self.model_count = tk.Label(search,bg=white,fg=ink,font=(font,11,"bold"))
+        self.model_count.pack(side="left")
+        self.model_query = tk.StringVar()
+        self.loaded_only = tk.BooleanVar()
+        ttk.Button(search,text="重置",command=self.reset_filters).pack(side="right")
+        self.model_input = ttk.Entry(search,textvariable=self.model_query,width=20)
+        self.model_input.pack(side="right",padx=6)
+        tk.Label(search,text="  搜索",image=icon(search,"search",muted,16),compound="left",
+                 bg=white,fg=muted).pack(side="right")
+        tk.Checkbutton(search,text="仅看已加载",variable=self.loaded_only,command=self.filter_models,
+                       bg=white).pack(side="right",padx=12)
+        self.model_query.trace_add("write",lambda *_:self.filter_models())
+        self.model_input.bind("<Escape>",lambda _:self.reset_filters())
         self.listing = table(self.panel,{"后端":108,"模型":224,"实例":164,"类型":82,"状态":88})
         self.listing.tag_configure("loaded",foreground=teal)
+        self.no_models = self.empty_hint(self.listing,8,"")
         controls = tk.Frame(self.panel,bg=white,pady=7,padx=6)
         controls.pack(fill="x")
         for name,task in [("加载","load"),("卸载","unload"),("测速","bench")]:
-            action(controls,name,lambda a=task:self.manage(a))
+            style = {"load":"Accent.TButton","unload":"Danger.TButton"}.get(task,"TButton")
+            ttk.Button(controls,text=name,style=style,command=lambda a=task:self.manage(a)).pack(side="left",padx=4)
         self.feedback = tk.StringVar(value="卸载只释放实例，不删除模型文件。")
         tk.Label(controls,textvariable=self.feedback,bg=white,fg=ink,justify="left",
                  wraplength=400).pack(side="left",padx=6)
@@ -53,6 +81,7 @@ class Hub:
                  fg=muted,bg="#f2f6f8").pack(anchor="w",pady=6)
         self.results = table(self.panel,{"时间":145,"后端":130,"模型或实例":170,
                                          "Token":74,"耗时 s":80,"tok/s":86})
+        self.no_records = self.empty_hint(self.results,7,"   暂无测速记录，选中对话模型后点击「测速」")
         self.populate(self.inventory)
         self.records()
 
@@ -63,23 +92,54 @@ class Hub:
             self.results.insert("","end",values=(stamp(t),f"{b} · {p}",instance or k,n,
                                                 f"{d:.3f}",f"{n/d:.2f}"))
 
+        if self.results.get_children():
+            self.no_records.place_forget()
+        else:
+            self.no_records.place(relx=.5,rely=.5,y=16,anchor="center")
+
+    def reset_filters(self):
+        self.loaded_only.set(False)
+        self.model_query.set("")
+
+    def filter_models(self):
+        selected = self.listing.selection()
+        focus = self.inventory[0][int(selected[0])] if selected else None
+        self.populate(self.inventory,focus)
+
     def populate(self, result, focus=None):
         self.inventory = result
         rows, status = result
         self.connections.config(text="     |     ".join(status))
         self.listing.delete(*self.listing.get_children())
+        query = self.model_query.get().strip().casefold()
         for i,m in enumerate(rows):
+            if self.loaded_only.get() and m.state not in ("loaded","single"):
+                continue
+            if query not in " ".join((m.backend,m.key,m.instance or "",m.kind)).casefold():
+                continue
+            # Keep the inventory index even when earlier rows are filtered out.
             self.listing.insert("","end",iid=str(i),tags=(m.state,),values=(
                 m.backend,m.key,m.instance or "—",m.kind,STATES.get(m.state,m.state)))
             if focus and (m.backend,m.key)==(focus.backend,focus.key):
                 self.listing.selection_set(str(i))
                 self.listing.see(str(i))
 
+        count = len(self.listing.get_children())
+        self.model_count.config(text=f"模型列表    {count} / {len(rows)}")
+        if count:
+            self.no_models.place_forget()
+        else:
+            hint = ("没有符合条件的模型，请调整筛选或重置" if rows else
+                    "点击「刷新全部」获取本机模型" if status == ["等待刷新"] else
+                    "未发现模型，请检查本机服务和端口后刷新")
+            self.no_models.config(text="   "+hint)
+            self.no_models.place(relx=.5,rely=.5,y=16,anchor="center")
+
     def scan(self):
         ports = {name:var.get().strip() for name,var in self.ports.items()}
         def done(result):
             self.populate(result)
-            self.feedback.set(f"已刷新，共 {len(result[0])} 项。请选择模型。")
+            self.feedback.set(f"已刷新，共 {len(result[0])} 项。" + ("请选择模型。" if result[0] else ""))
         self.run(lambda:discover(ports),done)
 
     def manage(self, task):

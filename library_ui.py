@@ -169,7 +169,7 @@ class LibraryUI:
             child.destroy()
         if trash:
             action(bar,"恢复原位",lambda:self.clean_file("restore"))
-            ttk.Button(bar,text="永久清理…",command=lambda:self.clean_file("purge")).pack(side="left",padx=6)
+            ttk.Button(bar,text="永久清理…",style="Danger.TButton",command=lambda:self.clean_file("purge")).pack(side="left",padx=6)
             ttk.Button(bar,text="返回文件",command=lambda:self.switch_list("全部文件")).pack(side="left")
         else:
             for variable,values in [(self.lib_target,(STUDIO,LLAMA,OLLAMA)),(self.lib_method,("校验复制","同盘硬链接"))]:

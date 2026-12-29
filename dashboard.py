@@ -86,6 +86,7 @@ class Dashboard:
             return
         try:
             import pystray
+            from portable import VERSION
             from PIL import Image,ImageDraw
             icon=Image.new("RGBA",(64,64),teal)
             draw=ImageDraw.Draw(icon)
@@ -98,7 +99,7 @@ class Dashboard:
             def ready(icon):
                 icon.visible=True
                 self.events.put("ready")
-            self.tray=pystray.Icon("ModelDock",icon,"ModelDock 0.8",pystray.Menu(
+            self.tray=pystray.Icon("ModelDock",icon,f"ModelDock {VERSION}",pystray.Menu(
                 pystray.MenuItem("打开工作台",open_app,default=True),pystray.MenuItem("退出",quit_app)))
             self.tray.run_detached(ready)
         except Exception:
@@ -131,7 +132,7 @@ class Dashboard:
             value=tk.Label(box,bg=white,fg=teal if not i else ink,font=("Segoe UI",19,"bold"))
             value.pack(anchor="w")
             self.kpis.append(value)
-        self.chart=tk.Canvas(self.panel,bg=white,height=175,highlightthickness=0)
+        self.chart=tk.Canvas(self.panel,bg="#13243d",height=175,highlightthickness=0)
         self.chart.pack(fill="both",expand=True,pady=12)
         self.chart.bind("<Configure>",lambda _:self.refresh())
         self.compare=tk.Label(self.panel,bg=white,fg=ink,padx=15,pady=10,anchor="w",justify="left")
@@ -171,28 +172,28 @@ class Dashboard:
             return
         n=self.period
         title=f"显存占用率    /    最近 {n//60} 分钟"
-        cv.create_text(18,20,text=title,anchor="w",fill=ink,font=(font,10,"bold"))
+        cv.create_text(18,20,text=title,anchor="w",fill=white,font=(font,10,"bold"))
         status="暂停" if not self.live else ("采集不可用" if self.error else "采集中")
-        cv.create_text(w-18,20,anchor="e",fill=teal,text=status+("   "+stamp(self.latest) if self.latest else ""))
+        cv.create_text(w-18,20,anchor="e",fill="#50e5c2",text=status+("   "+stamp(self.latest) if self.latest else ""))
         bottom=h-30
         for rate in [0,.5,1]:
             y=bottom-(bottom-46)*rate
-            cv.create_text(48,y,anchor="e",text=f"{rate:.0%}",fill=muted)
-            cv.create_line(59,y,w-22,y,fill="#e5ecf0")
+            cv.create_text(48,y,anchor="e",text=f"{rate:.0%}",fill="#acbed5")
+            cv.create_line(59,y,w-22,y,fill="#2a405b",dash=(3,4))
         for x,t in [(59,now-n),(w-22,now)]:
-            cv.create_text(x,h-13,text=time.strftime("%H:%M:%S",time.localtime(t)),anchor="w" if x==59 else "e",fill=muted)
+            cv.create_text(x,h-13,text=time.strftime("%H:%M:%S",time.localtime(t)),anchor="w" if x==59 else "e",fill="#acbed5")
         pts=self.history.points(self.index,now,n)
         last=None
         for t,used,total in pts:
             x=59+(w-81)*(1-(now-t)/n)
             y=bottom-(bottom-46)*used/max(total,1)
             if last and t-last[0]<=6:
-                cv.create_line(*last[1:],x,y,fill=teal,width=2)
+                cv.create_line(*last[1:],x,y,fill="#50e5c2",width=2)
             last=t,x,y
         if last:
-            cv.create_oval(x-4,y-4,x+4,y+4,fill=teal,outline=white)
+            cv.create_oval(x-4,y-4,x+4,y+4,fill="#50e5c2",outline=white)
         else:
-            cv.create_text(w/2,h/2+10,text=self.error or "暂无采样",fill=muted,width=w-110,justify="center")
+            cv.create_text(w/2,h/2+10,text=self.error or "暂无采样",fill="#acbed5",width=w-110,justify="center")
         lines=[]
         for label,(count,avg,peak) in zip(["当前时段","前一时段"],self.history.stats(self.index,now,n)):
             lines.append(label+"     "+(f"平均  {avg:,.0f} MiB        峰值  {peak:,} MiB        {count} 个样本" if count else "尚无数据"))

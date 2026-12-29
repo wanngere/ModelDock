@@ -3,8 +3,8 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from concurrent.futures import ThreadPoolExecutor
 import core as c
-from portable import VERSION
-from dashboard import Dashboard, font
+from studio import Workspace, PAPER as paper
+from dashboard import Dashboard, font, ink, teal
 from hub import Hub
 from engines import PORTS
 from policy_ui import Policies
@@ -15,7 +15,7 @@ from library_ui import LibraryUI
 from tuner_ui import TunerUI
 from workbench import Overview, style_ui
 
-navy, paper, ink, teal = "#132536", "#f2f6f8", "#183246", "#00766c"
+
 pages = [
     ("部署诊断", "检查本机服务、显卡与驻留模型，定位推理变慢的可能原因。"),
     ("显存调度", "为下一个任务预留空间。规划仅支持单张 NVIDIA 显卡。"),
@@ -28,11 +28,11 @@ pages = [
 pages.extend([("实时显存",""),("性能对比",""),("模型中心",""),("资源总览",""),
               ("能力优化","免训练领域适配、隔离评测与交付回归。")])
 
-class Dock(TunerUI, LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
+class Dock(Workspace, TunerUI, LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub, Dashboard, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ModelDock   /   本地模型工作台")
-        self.geometry("1140x770")
+        self.geometry(f"{min(1320,self.winfo_screenwidth()-48)}x{min(860,self.winfo_screenheight()-90)}")
         self.minsize(900, 620)
         self.configure(bg=paper)
         self.option_add("*Font", (font, 10))
@@ -42,26 +42,7 @@ class Dock(TunerUI, LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub
         self.model = tk.StringVar()
         self.ports={b:tk.StringVar(value=str(p)) for b,p in PORTS.items()}
         self.inventory=([],["等待刷新"])
-        bar = tk.Frame(self, bg=navy, width=198)
-        bar.pack(side="left", fill="y")
-        bar.pack_propagate(False)
-        tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(20,2))
-        tk.Label(bar, text=f"LOCAL AI    /    {VERSION}", bg=navy, fg="#70decb").pack(pady=(0,10))
-        self.tabs = []
-        for j,i in enumerate([9,8,6,1,7,4,10,0,2,3,5]):
-            name=pages[i][0]
-            b = tk.Button(bar,text=f"  {j+1:02}     {name}",anchor="w",relief="flat",bd=0,
-                          bg=navy,fg="white",pady=4,command=lambda i=i:self.page(i))
-            b.pack(fill="x", padx=10,pady=2)
-            self.tabs.append((i,b))
-        tk.Label(bar,text="127.0.0.1   /   LOCAL",bg=navy,fg="#adc0cd").pack(side="bottom",pady=12)
-        tk.Button(bar,text="转入后台",bg="#254052",fg="white",bd=0,pady=8,command=self.background).pack(side="bottom",fill="x",padx=14)
-        body = tk.Frame(self,bg=paper)
-        body.pack(fill="both",expand=True,padx=28,pady=24)
-        self.titlebar = tk.Label(body,bg=paper,fg=ink,font=(font,19,"bold"))
-        self.titlebar.pack(anchor="w")
-        self.desc = tk.Label(body,bg=paper,fg="#426075")
-        self.desc.pack(anchor="w",pady=(5,19))
+        body = self.setup_chrome(pages)
         self.panel=tk.Frame(body,bg=paper)
         self.legacy=tk.Frame(body,bg=paper)
         body=self.legacy
@@ -77,7 +58,6 @@ class Dock(TunerUI, LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub
         self.out.pack(fill="both",expand=True)
         self.protocol("WM_DELETE_WINDOW",self.close)
         self.current=0
-        ttk.Style().configure("Treeview",rowheight=32,background="white",foreground=ink)
         self.start_monitor()
         self.init_home()
         self.start_policy()
@@ -162,9 +142,11 @@ class Dock(TunerUI, LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub
         if self.busy:
             return
         self.cancel_auto_scan()
-        for j,b in self.tabs:
-            b.config(bg=teal if i==j else navy)
         self.current=i
+        self.sync_nav(i)
+        self.resize_page()
+        self.view.xview_moveto(0)
+        self.view.yview_moveto(0)
         for child in self.panel.winfo_children():
             child.destroy()
         self.panel.pack_forget()
