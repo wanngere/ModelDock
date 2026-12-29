@@ -1,8 +1,15 @@
-# ModelDock 0.8 | 本地模型工作台
+# ModelDock 0.9 | 本地模型工作台
 
-[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.8/ModelDock-0.8-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.8)
+[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.9/ModelDock-0.9-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.9)
 
-Windows 11 x64 便携版。双击 ModelDock-0.8-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只访问本机 127.0.0.1 的服务端口，Ollama 等其他程序的网络行为由各自配置决定。
+Windows 11 x64 便携版。双击 ModelDock-0.9-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只访问本机 127.0.0.1 的服务端口，Ollama 等其他程序的网络行为由各自配置决定。
+
+## v0.9 能力优化（免训练领域适配与交付回归）
+
+1. 进入「能力优化」，选择本机已加载的对话模型，选用内置起点模板或写下领域想法，可手工编辑系统指令、少样本示例（最多 8 组）与推理参数，也可调用本机模型一键起草（预览确认后应用）。
+2. 在「领域测试集」编写或分组划分开发集（`dev`）与保留测试集（`test`），支持按来源组号 `group_id` 隔离查重与 SHA-256 冻结；测试题支持确定性规则（必含/禁含词、正则、合法 JSON 与键、字数上限）、精确匹配、字段级容差与微平均 F1、以及开放评分要点 Rubric。
+3. 在「对照评测与复核」运行快速 A/B、逐步消融（A/B/C/D）或独立测试，支持重复实验与阶段批处理调度（全部推理完成后统一运行裁判以减少显存抖动）。兼容 Qwen3 / DeepSeek-R1 思考段剥离与长度截断保护；支持本机裁判打分、盲评模式、人工复核优先或机器 50% + 人工 50% 并行加权、离线重算及基于开发集失败题的修订建议。
+4. 在「固化交付与回归」预览仅包含模型推理参数（`temperature`、`top_p`、`repeat_penalty`、`num_ctx`，不含评测控制用 `seed` 与 `max_tokens`）的 `Modelfile`，按三种少样本固化模式一键派生 Ollama 新标签（不覆盖基座模型）或导出带 `manifest.json` 校验的 LM Studio / llama.cpp 配置包，并直接调用实际产物执行受控回归与关键题默认调用验收。
 
 ## v0.8 模型文件管理
 
@@ -150,6 +157,7 @@ MCP 报告与模型评分分开，可单独导出。检查不执行 tools/call�
 | 模型文件 | 自动扫描、SHA-256 查重、共享及隔离恢复 | 见 v0.8 章节 |
 | 离线验收 | 刷新模型、断网评分与联网监测 | 见上方 v0.7 的评分标准与限制 |
 | Agent 测试 | 模型评分、两轮模拟调用、本机 MCP 检查与导出 | 不执行外部工具，不代表特定客户端的全部功能 |
+| 能力优化 | 领域方案起草、隔离题集 A/B 与消融评测、人工复核、Ollama 派生与交付回归 | 仅免训练适配，不改写原始权重，独立测试需使用未曝光保留题组 |
 | 迁移复现 | 制作环境包，独立安装与回滚 | 见上方 v0.6 说明 |
 
 ## 旧版 Ollama 备份与离线验收
