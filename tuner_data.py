@@ -288,7 +288,7 @@ def _check_finite(obj):
             _check_finite(v)
 
 
-def validate_case(case):
+def validate_case(case, allow_exploratory=False):
     if not isinstance(case, dict):
         raise ValueError("测试题必须为字典")
     out = deepcopy(case)
@@ -365,6 +365,16 @@ def validate_case(case):
     elif mode == "exact":
         if not isinstance(expected, str):
             raise ValueError("exact 模式必须提供字符串 expected")
+    elif mode == "rules_only":
+        if not valid_ids:
+            if not allow_exploratory:
+                raise ValueError("rules_only 模式至少需要配置一条有效确定性规则")
+            out["missing_criteria"] = True
+    elif mode == "rubric":
+        if not out["rubric"]:
+            if not allow_exploratory:
+                raise ValueError("rubric 模式必须填写非空的评分要点 Rubric")
+            out["missing_criteria"] = True
 
     out["comparison"] = {
         "mode": mode,
@@ -587,7 +597,7 @@ class TunerStore:
             item.setdefault("source", "legacy")
             item["split"] = "dev"
             if item.get("prompt"):
-                migrated_cases.append(validate_case(item))
+                migrated_cases.append(validate_case(item, allow_exploratory=True))
         out["cases"] = migrated_cases
         out["updated_at"] = int(out.get("updated_at") or time.time())
         return out
@@ -651,9 +661,15 @@ class TunerStore:
             self.db.execute("DELETE FROM tuner_profiles WHERE id=?", (profile_id,))
 
     def save_dataset(self, dataset):
+        existing = self.db.execute(
+            "SELECT digest FROM tuner_datasets WHERE id=? AND version=?",
+            (dataset["id"], int(dataset["version"])),
+        ).fetchone()
+        if existing and existing[0] != dataset["digest"]:
+            raise ValueError(f"禁止覆写已冻结的不可变题集 {dataset['id']} v{dataset['version']}")
         with self.db:
             self.db.execute(
-                "INSERT OR REPLACE INTO tuner_datasets(id, version, digest, data) VALUES(?,?,?,?)",
+                "INSERT OR IGNORE INTO tuner_datasets(id, version, digest, data) VALUES(?,?,?,?)",
                 (dataset["id"], int(dataset["version"]), dataset["digest"], canonical_json(dataset)),
             )
 

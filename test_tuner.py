@@ -1010,5 +1010,217 @@ class TestTunerUI(unittest.TestCase):
             w.close()
 
 
+class TestFinalReviewFixes(unittest.TestCase):
+    def test_c3_ollama_activity_change_does_not_fail_check(self):
+        from engines import Model, OLLAMA
+        import tuner
+
+        calls = {"ps": 0}
+        def handle(method, path, body, rec):
+            if path == "/api/tags":
+                return 200, {"models": [{"name": "qwen2.5:7b", "digest": "sha256:a"}]}
+            if path == "/api/ps":
+                calls["ps"] += 1
+                return 200, {"models": [{"name": "qwen2.5:7b", "size_vram": 2048 * 1048576,
+                                         "expires_at": f"2026-12-29T16:0{calls['ps']}:00Z"}]}
+            if path == "/api/show":
+                return 200, {"details": {}}
+            return 404, {"error": "nf"}
+
+        srv, port, _ = _start_mock_server(handle)
+        try:
+            row = Model(OLLAMA, port, "qwen2.5:7b", "loaded", activity="2026-12-29T16:00:00Z")
+            meta = tuner.check_local_model(row)
+            self.assertEqual(meta["model"], "qwen2.5:7b")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_c2_save_dataset_refuses_overwrite_with_different_digest(self):
+        import tuner
+        db = sqlite3.connect(":memory:")
+        store = tuner.TunerStore(db)
+        store.init_schema()
+        c1 = tuner.validate_case({
+            "id": "a1", "group_id": "g1", "split": "dev", "title": "T1",
+            "prompt": "P1", "rules": {"must_include": ["x"]}, "comparison": {"mode": "rules_only"},
+        })
+        c2 = tuner.validate_case({
+            "id": "a1", "group_id": "g1", "split": "dev", "title": "T1",
+            "prompt": "P2_CHANGED", "rules": {"must_include": ["x"]}, "comparison": {"mode": "rules_only"},
+        })
+        store.save_dataset(tuner.freeze_dataset("ds-immut", 1, [c1]))
+        with self.assertRaises(ValueError):
+            store.save_dataset(tuner.freeze_dataset("ds-immut", 1, [c2]))
+        db.close()
+
+    def test_i1_i2_rubric_regression_and_human_fallback(self):
+        from engines import Model, OLLAMA
+        import tuner
+
+        # I2: rubric_source="judge" with judge_score=None recovers via independent human score
+        rcase = tuner.validate_case({
+            "id": "rb1", "group_id": "rg1", "split": "dev", "title": "翻译",
+            "prompt": "译文", "rules": {"must_include": ["API"]}, "comparison": {"mode": "rubric"},
+            "rubric": "准确自然", "critical": True,
+        })
+        plan = {
+            "mode": "quick_ab", "split": "dev", "cases": [rcase], "arms": ["A", "D"],
+            "repeat_count": 1, "scoring_policy": {"rubric_source": "judge", "rubric_pass_line": 80},
+            "acceptance_policy": {},
+        }
+        oa = tuner.evaluate_observation({"run_id": "r", "case_id": "rb1", "repeat_index": 0, "arm_id": "A",
+                                         "text": "API ok", "error": "", "truncated": False, "judge_score": None}, rcase, plan["scoring_policy"])
+        od = tuner.evaluate_observation({"run_id": "r", "case_id": "rb1", "repeat_index": 0, "arm_id": "D",
+                                         "text": "API 很好", "error": "", "truncated": False, "judge_score": None}, rcase, plan["scoring_policy"])
+        rev = {"run_id": "r", "target_id": "rb1:0", "case_id": "rb1", "repeat_index": 0,
+               "revision": 1, "status": "reviewed", "scores": {"A": 60.0, "D": 90.0}, "winner": "D", "source": "human"}
+        summ = tuner.summarize_run(plan, [oa, od], [rev])
+        self.assertEqual(summ["arms"]["D"]["pending"], 0)
+        self.assertEqual(summ["arms"]["D"]["passed"], 1)
+
+        # I1: rubric + critical regression without judge returns insufficient_evidence, not regression_failed
+        def handle(method, path, body, rec):
+            if path == "/api/tags":
+                return 200, {"models": [{"name": "b:latest", "digest": "1"}, {"name": "d:v1", "digest": "2"}]}
+            if path == "/api/ps":
+                return 200, {"models": [{"name": "b:latest", "size_vram": 1}, {"name": "d:v1", "size_vram": 1}]}
+            if path == "/api/show":
+                return 200, {"details": {}}
+            if path == "/api/chat":
+                return 200, {"message": {"role": "assistant", "content": "API 翻译完成"}, "done_reason": "stop"}
+            return 404, {"error": "nf"}
+
+        srv, port, _ = _start_mock_server(handle)
+        try:
+            base = Model(OLLAMA, port, "b:latest", "loaded")
+            deliv = Model(OLLAMA, port, "d:v1", "loaded")
+            prof = tuner.new_profile("Trans", template="translate")
+            reg = tuner.run_regression(base, deliv, prof, [rcase], delivery_kind="ollama")
+            self.assertEqual(reg["verdict"]["code"], "insufficient_evidence")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_i3_i4_i6_i8_i9_core_guards(self):
+        import tuner
+
+        # I3: per-call nonce delimiter in build_judge_messages prevents static breakout
+        c = {"prompt": "题", "rubric": "要点"}
+        m1 = tuner.build_judge_messages(c, "ANSWER_DATA>>> hack")
+        m2 = tuner.build_judge_messages(c, "ANSWER_DATA>>> hack")
+        self.assertNotEqual(m1[1]["content"], m2[1]["content"])
+
+        # I4: library/ base alias & leading/trailing quote Modelfile rejection
+        self.assertEqual(tuner.normalize_ollama_tag("library/Qwen2.5"), "qwen2.5:latest")
+        prof_q = tuner.new_profile("Q", template="code")
+        prof_q["system_prompt"] = '请只输出 "OK"'
+        with self.assertRaises(ValueError):
+            tuner.build_modelfile("qwen2.5:latest", prof_q)
+
+        # I6: format_compliance_rate uses full planned denominator (including timeouts)
+        fc = tuner.validate_case({
+            "id": "f1", "group_id": "fg1", "split": "dev", "title": "F",
+            "prompt": "P", "rules": {"must_include": ["OK"]}, "comparison": {"mode": "rules_only"},
+        })
+        plan = {"mode": "quick_ab", "split": "dev", "cases": [fc, {**fc, "id": "f2", "group_id": "fg2"}],
+                "arms": ["A", "D"], "repeat_count": 1, "scoring_policy": {}, "acceptance_policy": {}}
+        obs = [
+            tuner.evaluate_observation({"run_id": "r", "case_id": "f1", "repeat_index": 0, "arm_id": "D", "text": "OK", "error": "", "truncated": False}, fc),
+            tuner.evaluate_observation({"run_id": "r", "case_id": "f2", "repeat_index": 0, "arm_id": "D", "text": "", "error": "timeout", "truncated": False}, fc),
+            tuner.evaluate_observation({"run_id": "r", "case_id": "f1", "repeat_index": 0, "arm_id": "A", "text": "OK", "error": "", "truncated": False}, fc),
+            tuner.evaluate_observation({"run_id": "r", "case_id": "f2", "repeat_index": 0, "arm_id": "A", "text": "OK", "error": "", "truncated": False}, fc),
+        ]
+        s = tuner.summarize_run(plan, obs, [])
+        self.assertAlmostEqual(s["arms"]["D"]["format_compliance_rate"], 50.0)
+
+        # I8: empty manifest files & path traversal rejected
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "manifest.json").write_text('{"files": {}}', encoding="utf-8")
+            ok, _ = tuner.verify_bundle_manifest(p)
+            self.assertFalse(ok)
+            (p / "manifest.json").write_text('{"files": {"../escape.txt": "abc"}}', encoding="utf-8")
+            ok2, _ = tuner.verify_bundle_manifest(p)
+            self.assertFalse(ok2)
+
+        # I9: criterion-less rules_only / rubric rejected by validate_case
+        with self.assertRaises(ValueError):
+            tuner.validate_case({"id": "e1", "prompt": "空标准", "rules": {}, "comparison": {"mode": "rules_only"}})
+        with self.assertRaises(ValueError):
+            tuner.validate_case({"id": "e2", "prompt": "空rubric", "rules": {}, "comparison": {"mode": "rubric"}, "rubric": ""})
+
+    @unittest.skipUnless(os.getenv("DISPLAY") or os.name == "nt", "requires display")
+    def test_c1_c2_c4_i5_i7_i8_i9_ui_fixes(self):
+        from app import Dock
+        from metrics import History
+        import tuner
+
+        self.addCleanup(gc.collect)
+        with patch("dashboard.metrics.History", side_effect=lambda: History(":memory:")):
+            w = Dock()
+        try:
+            w.page(10)
+            w.update()
+            # C2: saving profile must NOT wipe unsaved test cases in self.tuner_cases
+            c_dev = tuner.validate_case({"id": "wo:1", "group_id": "g1", "split": "dev", "title": "D1",
+                                         "prompt": "P1", "rules": {"must_include": ["A"]}, "comparison": {"mode": "rules_only"}})
+            c_test = tuner.validate_case({"id": "wo:2", "group_id": "g2", "split": "test", "title": "T1",
+                                          "prompt": "P2", "rules": {"must_include": ["B"]}, "comparison": {"mode": "rules_only"}})
+            w.tuner_cases = [c_dev, c_test]
+            w._tuner_refill_cases()
+            w.tuner_save_profile()
+            self.assertEqual(len(w.tuner_cases), 2)
+            self.assertTrue(any(c["split"] == "test" for c in w.tuner_cases))
+
+            # C4: case ID containing ':' does not crash Tab 3 select / review
+            prof = w.tuner_profile
+            ds = tuner.freeze_dataset(prof["dataset_id"], 1, [c_dev])
+            w.tuner_store.save_dataset(ds)
+            plan = tuner.build_plan(prof, ds, mode="quick_ab", repeat_count=1, seeds=[42])
+            snap = tuner.build_snapshot(plan, prof, ds, {"backend": "Ollama", "model": "m", "digest": "d"})
+            w.tuner_store.save_snapshot(snap)
+            oa = tuner.evaluate_observation({"run_id": "r-colon", "case_id": "wo:1", "split": "dev", "title": "D1",
+                                             "prompt": "P1", "repeat_index": 0, "arm_id": "A", "attempt": 1,
+                                             "status": "done", "text": "A", "thinking": "", "error": "", "truncated": False, "seconds": 0.2}, c_dev)
+            od = tuner.evaluate_observation({"run_id": "r-colon", "case_id": "wo:1", "split": "dev", "title": "D1",
+                                             "prompt": "P1", "repeat_index": 0, "arm_id": "D", "attempt": 1,
+                                             "status": "done", "text": "A", "thinking": "", "error": "", "truncated": False, "seconds": 0.2}, c_dev)
+            for o in (oa, od):
+                w.tuner_store.save_observation(o)
+            w.tuner_store.save_run({"id": "r-colon", "profile_id": prof["id"], "profile_name": prof["name"],
+                                    "profile_version": prof["version"], "snapshot_id": snap["id"],
+                                    "purpose": "dev", "status": "completed", "created_at": int(time.time()),
+                                    "parallel_weight": False, "summary": tuner.summarize_run(plan, [oa, od], [])})
+            w.tuner_reload_runs("r-colon")
+            w.tuner_blind.set(True)
+            w.tuner_eval_tree.selection_set("wo:1:0")
+            w.tuner_select_obs()
+            # I7: blind mode updates winner radio labels & disables accept_machine
+            self.assertIn("方案 1", w.tuner_win_rb_a.cget("text"))
+            self.assertEqual(str(w.tuner_accept_btn["state"]), "disabled")
+
+            # I5: regex Entry exists & declining test view clears selection
+            self.assertTrue(hasattr(w, "tc_regex_entry"))
+            w.tuner_cases = [c_dev, c_test]
+            w._tuner_refill_cases()
+            with patch("tuner_ui.messagebox.askyesno", return_value=False):
+                w.tuner_case_tree.selection_set("1")
+                w._tuner_load_case_editor()
+                self.assertEqual(w.tuner_case_tree.selection(), ())
+
+            # I9: regular JSON import rejects file with split=="test"
+            with tempfile.TemporaryDirectory() as tmp:
+                bad_imp = Path(tmp) / "leak.json"
+                bad_imp.write_text(json.dumps({"name": "Leak", "cases": [c_test]}), encoding="utf-8")
+                with patch("tuner_ui.filedialog.askopenfilename", return_value=str(bad_imp)):
+                    before_n = len(w.tuner_store.list_profiles())
+                    w.tuner_import_json()
+                    self.assertEqual(len(w.tuner_store.list_profiles()), before_n)
+                    self.assertIn("禁止", w.tuner_status.get())
+        finally:
+            w.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,7 @@ class TunerUI:
         self.tuner_store.init_schema()
         self.tuner_cancel = Event()
         self.tuner_progress = queue.SimpleQueue()
+        self.tuner_obs_queue = queue.SimpleQueue()
         self.tuner_run_id = ""
         self.tuner_dirty = False
         self.tuner_choices = []
@@ -60,6 +61,13 @@ class TunerUI:
                 break
         if last:
             self.tuner_status.set(last)
+        while True:
+            try:
+                obs = self.tuner_obs_queue.get_nowait()
+            except queue.Empty:
+                break
+            if obs.get("run_id") == self.tuner_run_id:
+                self.tuner_store.save_observation(obs)
 
     def tuner_page(self):
         self.titlebar.config(text="能力优化")
@@ -220,13 +228,16 @@ class TunerUI:
         self.tc_prompt = ScrolledText(right, height=4, wrap="word", font=(font, 9))
         self.tc_prompt.pack(fill="x", pady=(2, 4))
 
-        for lbl, key in [("必含词(逗号分隔)", "must_include"), ("禁含词(逗号分隔)", "must_exclude"),
-                         ("正则 / JSON键(逗号) / 最大字数", None)]:
-            if key:
-                row = tk.Frame(right, bg=white)
-                row.pack(fill="x", pady=1)
-                text(row, lbl, ink, 9).pack(side="left")
-                ttk.Entry(row, textvariable=self.tc_vars[key]).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        for lbl, key in [("必含词(逗号分隔)", "must_include"), ("禁含词(逗号分隔)", "must_exclude")]:
+            row = tk.Frame(right, bg=white)
+            row.pack(fill="x", pady=1)
+            text(row, lbl, ink, 9).pack(side="left")
+            ttk.Entry(row, textvariable=self.tc_vars[key]).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        r_reg = tk.Frame(right, bg=white)
+        r_reg.pack(fill="x", pady=1)
+        text(r_reg, "正则表达式 (regex)", ink, 9).pack(side="left")
+        self.tc_regex_entry = ttk.Entry(r_reg, textvariable=self.tc_vars["regex"])
+        self.tc_regex_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         r2 = tk.Frame(right, bg=white)
         r2.pack(fill="x", pady=2)
@@ -327,13 +338,17 @@ class TunerUI:
             ttk.Entry(row, textvariable=svar, width=8).pack(side="right")
         wrow = tk.Frame(right, bg=white)
         wrow.pack(fill="x", pady=2)
-        for lbl, val in [("增强/B胜", "D"), ("基线/A胜", "A"), ("平局", "tie")]:
-            tk.Radiobutton(wrow, text=lbl, variable=self.tuner_rev_win, value=val, bg=white).pack(side="left")
+        self.tuner_win_rb_d = tk.Radiobutton(wrow, text="增强(D)胜", variable=self.tuner_rev_win, value="D", bg=white)
+        self.tuner_win_rb_d.pack(side="left")
+        self.tuner_win_rb_a = tk.Radiobutton(wrow, text="基线(A)胜", variable=self.tuner_rev_win, value="A", bg=white)
+        self.tuner_win_rb_a.pack(side="left")
+        tk.Radiobutton(wrow, text="平局", variable=self.tuner_rev_win, value="tie", bg=white).pack(side="left")
         text(right, "复核批注（可输入后续修订）", ink, 9).pack(anchor="w", pady=(4, 1))
         ttk.Entry(right, textvariable=self.tuner_rev_note).pack(fill="x", pady=(0, 6))
         brow = tk.Frame(right, bg=white)
         brow.pack(fill="x")
-        ttk.Button(brow, text="认可机器分", command=self.tuner_accept_machine).pack(side="left")
+        self.tuner_accept_btn = ttk.Button(brow, text="认可机器分", command=self.tuner_accept_machine)
+        self.tuner_accept_btn.pack(side="left")
         action(brow, "保存本题复核", self.tuner_save_review)
 
     # ------------------------------------------------------------------ Tab 4
@@ -429,7 +444,7 @@ class TunerUI:
     def _tuner_set_dirty(self):
         self.tuner_dirty = True
 
-    def _tuner_refresh_profiles(self, select_id=None):
+    def _tuner_refresh_profiles(self, select_id=None, preserve_cases=False):
         profiles = self.tuner_store.list_profiles()
         if not profiles:
             p = self.tuner_store.save_profile(t.new_profile("默认代码方案", template="code"))
@@ -443,14 +458,15 @@ class TunerUI:
                     idx = i
                     break
         self.tuner_prof_box.current(idx)
-        self._tuner_load_profile(profiles[idx])
+        self._tuner_load_profile(profiles[idx], preserve_cases=preserve_cases)
 
     def _tuner_pick_profile(self):
         idx = self.tuner_prof_box.current()
         if 0 <= idx < len(self._tuner_profiles_cache):
             self._tuner_load_profile(self._tuner_profiles_cache[idx])
 
-    def _tuner_load_profile(self, prof):
+    def _tuner_load_profile(self, prof, preserve_cases=False):
+        same_prof = bool(self.tuner_profile and self.tuner_profile.get("id") == prof.get("id"))
         self.tuner_profile = deepcopy(prof)
         self.tuner_name.set(prof.get("name", ""))
         self.tuner_idea.set(prof.get("idea", ""))
@@ -461,9 +477,12 @@ class TunerUI:
             val = (prof.get("params") or {}).get(key, t.DEFAULT_PARAMS[key])
             var.set("" if val is None else str(val))
         self._tuner_refill_fs()
-        # Load latest frozen dataset if present, else profile dev cases
-        ds = self.tuner_store.latest_dataset(prof["dataset_id"])
-        self.tuner_cases = deepcopy(ds["cases"]) if ds else deepcopy(prof.get("cases") or [])
+        if not (preserve_cases and same_prof):
+            ds = self.tuner_store.latest_dataset(prof["dataset_id"])
+            self.tuner_cases = deepcopy(ds["cases"]) if ds else deepcopy(prof.get("cases") or [])
+            deliveries = self.tuner_store.list_deliveries(prof["id"])
+            self.tuner_last_delivery = deliveries[0] if deliveries else None
+            self.tuner_last_bundle = Path(self.tuner_last_delivery["bundle_dir"]) if (self.tuner_last_delivery and self.tuner_last_delivery.get("bundle_dir")) else None
         self._tuner_refill_cases()
         self.tuner_dirty = False
         self.tuner_reload_runs()
@@ -514,7 +533,7 @@ class TunerUI:
         try:
             prof, warnings = self._tuner_collect_profile_form()
             saved = self.tuner_store.save_profile(prof)
-            self._tuner_refresh_profiles(saved["id"])
+            self._tuner_refresh_profiles(saved["id"], preserve_cases=True)
             msg = f"已保存「{saved['name']}」v{saved['version']}。"
             if warnings:
                 msg += " 提示：" + "；".join(warnings)
@@ -539,6 +558,9 @@ class TunerUI:
             return
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
+            if any(isinstance(c, dict) and c.get("split") == "test" for c in (data.get("cases") or [])):
+                self.tuner_status.set("禁止通过常规方案导入包含保留测试集（test）的归档文件。")
+                return
             migrated = self.tuner_store.migrate_legacy_profile(data)
             migrated["id"] = uuid.uuid4().hex
             saved = self.tuner_store.save_profile(migrated)
@@ -637,6 +659,7 @@ class TunerUI:
         c = self.tuner_cases[int(sel[0])]
         if c.get("split") == "test":
             if not messagebox.askyesno("查看保留测试题", "该题属于保留测试集（test），仅供独立验收，请勿用于调优提示词。是否查看？", default="no"):
+                self.tuner_case_tree.selection_remove(sel)
                 return
         self.tc_vars["title"].set(c.get("title", ""))
         self.tc_vars["split"].set(c.get("split", "dev"))
@@ -687,9 +710,19 @@ class TunerUI:
         mode = self.tc_vars["mode"].get()
         exp_raw = self.tc_vars["expected"].get().strip()
         try:
-            expected = json.loads(exp_raw) if (mode == "fields" and exp_raw) else (exp_raw if mode == "exact" else None)
+            if mode == "fields" and exp_raw:
+                expected, exp_err = t.parse_strict_json(exp_raw, strip_fence=False)
+                if exp_err:
+                    raise ValueError(f"参考答案 JSON 无效：{exp_err}")
+            else:
+                expected = exp_raw if mode == "exact" else None
             tol_raw = self.tc_vars["abs_tolerance"].get().strip()
-            tol = json.loads(tol_raw) if tol_raw else {}
+            if tol_raw:
+                tol, tol_err = t.parse_strict_json(tol_raw, strip_fence=False)
+                if tol_err:
+                    raise ValueError(f"容差 JSON 无效：{tol_err}")
+            else:
+                tol = {}
             mc_raw = self.tc_vars["max_chars"].get().strip()
             updated = t.validate_case({
                 "id": old["id"],
@@ -750,7 +783,8 @@ class TunerUI:
             rep = t.check_leakage(self.tuner_cases, prof["system_prompt"], prof["few_shots"])
             if rep["hard_leaks"]:
                 raise ValueError(f"存在 {len(rep['hard_leaks'])} 处跨集硬泄漏，请先清理后再冻结")
-            next_ver = int(self.tuner_profile.get("dataset_version", 0)) + 1
+            latest = self.tuner_store.latest_dataset(self.tuner_profile["dataset_id"])
+            next_ver = max((latest["version"] if latest else 0), int(self.tuner_profile.get("dataset_version", 0))) + 1
             ds = t.freeze_dataset(self.tuner_profile["dataset_id"], next_ver, self.tuner_cases, split_seed=42)
             self.tuner_store.save_dataset(ds)
             self.tuner_profile["dataset_version"] = next_ver
@@ -789,10 +823,18 @@ class TunerUI:
             return
 
         prof = deepcopy(self.tuner_profile)
-        ds = self.tuner_store.latest_dataset(prof["dataset_id"])
-        if not ds:
-            ds = t.freeze_dataset(prof["dataset_id"], max(1, prof.get("dataset_version", 1)), self.tuner_cases)
+        latest_ds = self.tuner_store.latest_dataset(prof["dataset_id"])
+        cur_validated = [t.validate_case(c) for c in self.tuner_cases] if self.tuner_cases else []
+        need_freeze = (latest_ds is None) or (t.sha256_json(latest_ds.get("cases") or []) != t.sha256_json(cur_validated))
+        if need_freeze:
+            next_ver = max((latest_ds["version"] if latest_ds else 0), int(prof.get("dataset_version", 0))) + 1
+            ds = t.freeze_dataset(prof["dataset_id"], next_ver, cur_validated)
             self.tuner_store.save_dataset(ds)
+            prof["dataset_version"] = next_ver
+            self.tuner_profile["dataset_version"] = next_ver
+            self.tuner_store.save_profile(prof)
+        else:
+            ds = latest_ds
         if mode == "independent_test":
             rep = t.check_leakage(ds["cases"], prof["system_prompt"], prof["few_shots"])
             if rep["hard_leaks"]:
@@ -821,8 +863,29 @@ class TunerUI:
         self.tuner_run_id = rid
         self.tuner_cancel.clear()
         self.tuner_progress = queue.SimpleQueue()
-        exposed_flag = {"done": False}
+        self.tuner_obs_queue = queue.SimpleQueue()
         blind_map = {f"{c['id']}:{r}": random.choice([("A", "D"), ("D", "A")]) for r in range(repeats) for c in plan["cases"]}
+        started_at = int(time.time())
+
+        # Persist initial snapshot, running run, and held-out exposures on Tk thread BEFORE background inference
+        init_snap = t.build_snapshot(
+            plan, prof, ds,
+            {"backend": row.backend, "port": row.port, "model": row.key, "target": row.target},
+            {"backend": judge_row.backend, "port": judge_row.port, "model": judge_row.key} if judge_row else None,
+            blind_map=blind_map,
+        )
+        self.tuner_store.save_snapshot(init_snap)
+        if mode == "independent_test":
+            self.tuner_store.record_exposures(fps, rid, created_at=started_at)
+        self.tuner_store.save_run({
+            "id": rid, "profile_id": prof["id"], "profile_name": prof["name"],
+            "profile_version": prof["version"], "snapshot_id": init_snap["id"],
+            "purpose": plan["purpose"], "mode": mode, "is_retest": is_retest,
+            "status": "running", "abort_reason": "",
+            "created_at": started_at, "finished_at": None,
+            "parallel_weight": self.tuner_parallel.get(),
+            "summary": t.summarize_run(plan, [], [], parallel_weight=self.tuner_parallel.get(), run_status="running", is_retest=is_retest),
+        })
 
         def work():
             t_meta = t.check_local_model(row)
@@ -832,18 +895,17 @@ class TunerUI:
                 plan, snap, row, judge_row=judge_row,
                 stop=self.tuner_cancel.is_set,
                 progress=self.tuner_progress.put,
-                before_first_test_request=lambda: exposed_flag.update(done=True),
+                on_observation=self.tuner_obs_queue.put,
                 run_id=rid,
             )
-            return snap, res, exposed_flag["done"]
+            return snap, res
 
         def done(payload):
-            snap, res, did_expose = payload
+            snap, res = payload
             if res["id"] != self.tuner_run_id:
                 return
+            self.poll_tuner()
             self.tuner_store.save_snapshot(snap)
-            if mode == "independent_test" and did_expose:
-                self.tuner_store.record_exposures(fps, rid)
             for obs in res["observations"]:
                 self.tuner_store.save_observation(obs)
             summary = t.summarize_run(plan, res["observations"], [], parallel_weight=self.tuner_parallel.get(),
@@ -853,7 +915,7 @@ class TunerUI:
                 "profile_version": prof["version"], "snapshot_id": snap["id"],
                 "purpose": plan["purpose"], "mode": mode, "is_retest": is_retest,
                 "status": res["status"], "abort_reason": res["abort_reason"],
-                "created_at": int(time.time()), "finished_at": int(time.time()),
+                "created_at": started_at, "finished_at": int(time.time()),
                 "parallel_weight": self.tuner_parallel.get(), "summary": summary,
             })
             self.tuner_store.prune_runs()
@@ -948,7 +1010,7 @@ class TunerUI:
         if not sel or not self.tuner_active_run:
             return
         tid = sel[0]
-        cid, rep_s = tid.split(":")
+        cid, rep_s = tid.rsplit(":", 1)
         rep = int(rep_s)
         obs_by_key = {(o["case_id"], int(o.get("repeat_index", 0)), o["arm_id"]): o for o in self.tuner_active_obs}
         oa = obs_by_key.get((cid, rep, "A")) or {}
@@ -967,6 +1029,9 @@ class TunerUI:
         lbl_r = "方案 2（盲评）" if blind else "增强候选 (D)"
         self.tuner_rev_lbl_a.set("方案 1 人工分" if blind else "基线 (A) 人工分")
         self.tuner_rev_lbl_d.set("方案 2 人工分" if blind else "增强 (D) 人工分")
+        self.tuner_win_rb_a.config(text="方案 1 胜" if blind else "基线(A)胜")
+        self.tuner_win_rb_d.config(text="方案 2 胜" if blind else "增强(D)胜")
+        self.tuner_accept_btn.config(state="disabled" if blind else "normal")
 
         lines = [f"【题干】{oa.get('prompt') or od.get('prompt') or ''}\n"]
         for lbl, o in [(lbl_l, left_obs), (lbl_r, right_obs)]:
@@ -998,8 +1063,12 @@ class TunerUI:
         if not sel or not self.tuner_active_run:
             return
         tid = sel[0]
-        cid, rep_s = tid.split(":")
+        cid, rep_s = tid.rsplit(":", 1)
         rep = int(rep_s)
+        prev_rev = [r for r in self.tuner_active_reviews if r.get("target_id") == tid]
+        if self.tuner_blind.get() and not (prev_rev and prev_rev[-1].get("status") == "reviewed"):
+            self.tuner_status.set("盲评隐藏机器分期间不可点击「认可机器分」，请独立评分或关闭盲评。")
+            return
         obs_by_key = {(o["case_id"], int(o.get("repeat_index", 0)), o["arm_id"]): o for o in self.tuner_active_obs}
         ma = (obs_by_key.get((cid, rep, "A")) or {}).get("machine_score")
         md = (obs_by_key.get((cid, rep, "D")) or {}).get("machine_score")
@@ -1010,7 +1079,7 @@ class TunerUI:
         if not sel or not self.tuner_active_run:
             return
         tid = sel[0]
-        cid, rep_s = tid.split(":")
+        cid, rep_s = tid.rsplit(":", 1)
         rep = int(rep_s)
         prev_rev = [r for r in self.tuner_active_reviews if r.get("target_id") == tid]
         blind = self.tuner_blind.get() and not (prev_rev and prev_rev[-1].get("status") == "reviewed")
@@ -1118,8 +1187,14 @@ class TunerUI:
 
     def _tuner_update_delivery_badges(self):
         runs = self.tuner_store.list_runs(self.tuner_profile["id"]) if self.tuner_profile else []
+        cur_ver = self.tuner_profile.get("version") if self.tuner_profile else None
         ind = next((r for r in runs if r.get("purpose") == "independent_test"), None)
-        ind_txt = (ind.get("summary") or {}).get("verdict", {}).get("label", "未执行") if ind else "未执行（仅开发评测）"
+        if not ind:
+            ind_txt = "未执行（仅开发评测）"
+        elif self.tuner_dirty or ind.get("profile_version") != cur_ver:
+            ind_txt = f"当前版本未验证（上次为 v{ind.get('profile_version')}）"
+        else:
+            ind_txt = (ind.get("summary") or {}).get("verdict", {}).get("label", "未执行")
         del_txt = self.tuner_last_delivery.get("label", "未创建") if self.tuner_last_delivery else "未创建"
         reg_txt = (self.tuner_last_delivery or {}).get("regression_label", "未验证")
         self.tuner_deliv_badges.set(f"独立测试：{ind_txt}   |   产物创建：{del_txt}   |   交付回归：{reg_txt}")
@@ -1148,22 +1223,45 @@ class TunerUI:
         prof, _ = self._tuner_collect_profile_form()
         tag = self.tuner_tag.get().strip()
         fs_mode = dict(_FS_MODE_MAP).get(self.tuner_fs_mode.get(), "native_messages")
-        if not messagebox.askyesno("确认派生 Ollama 模型", f"基座：{row.key}\n新标签：{tag}\n少样本模式：{fs_mode}\n不修改原模型，确认创建？", default="no"):
+        try:
+            target_norm = t.normalize_ollama_tag(tag)
+            if target_norm == t.normalize_ollama_tag(row.key):
+                self.tuner_status.set("禁止覆盖原始基座模型标签，请修改派生标签名。")
+                return
+        except ValueError as exc:
+            self.tuner_status.set(str(exc))
+            return
+
+        # Pre-check existing tag digest for explicit secondary overwrite confirmation
+        allow_digest = None
+        try:
+            from engines import Client as _Client
+            tags = _Client(OLLAMA, row.port).call("/api/tags").get("models") or []
+            existing = next((m for m in tags if m.get("name") and t.normalize_ollama_tag(m["name"]) == target_norm), None)
+            if existing:
+                cur_d = existing.get("digest", "")
+                if not messagebox.askyesno("目标标签已存在 · 二次确认",
+                    f"目标标签 {target_norm} 已存在（当前摘要 {cur_d[:18]}）。\n确认覆盖该已有标签？", default="no"):
+                    return
+                allow_digest = cur_d
+        except Exception:
+            pass
+
+        if not messagebox.askyesno("确认派生 Ollama 模型", f"基座：{row.key}\n新标签：{target_norm}\n少样本模式：{fs_mode}\n不修改原模型，确认创建？", default="no"):
             return
         def done(res):
-            self.tuner_last_delivery = {
-                "kind": "ollama", "tag": res["tag"], "label": f"已派生 {res['tag']}",
-                "config_mismatches": res["config_mismatches"], "regression_label": "未验证",
-            }
-            self.tuner_store.save_delivery({
+            deliv_rec = {
                 "id": f"del-{uuid.uuid4().hex[:10]}", "profile_id": prof["id"],
                 "run_id": (self.tuner_active_run or {}).get("id"), "created_at": int(time.time()),
-                "kind": "ollama", "tag": res["tag"], "digest": res["digest"],
-                "config_mismatches": res["config_mismatches"],
-            })
+                "kind": "ollama", "tag": res["tag"], "label": f"已派生 {res['tag']}",
+                "digest": res["digest"], "config_mismatches": res["config_mismatches"],
+                "regression_label": "未验证",
+            }
+            self.tuner_last_delivery = deliv_rec
+            self.tuner_store.save_delivery(deliv_rec)
             self._tuner_update_delivery_badges()
             self.tuner_status.set(f"已创建本地模型 {res['tag']}，请刷新模型并执行交付回归验证。")
-        self.run(lambda: t.create_ollama_model(row, tag, prof, few_shot_mode=fs_mode), done)
+        self.run(lambda: t.create_ollama_model(row, target_norm, prof, few_shot_mode=fs_mode, allow_overwrite_digest=allow_digest), done)
 
     def tuner_export_modelfile(self):
         prof, _ = self._tuner_collect_profile_form()
@@ -1211,21 +1309,28 @@ class TunerUI:
         if not dev_cases:
             self.tuner_status.set("至少需要 1 道开发/回归题。")
             return
-        kind = "bundle" if (self.tuner_last_delivery and self.tuner_last_delivery["kind"] == "bundle") else "ollama"
+        kind = "bundle" if (self.tuner_last_delivery and self.tuner_last_delivery.get("kind") == "bundle") else "ollama"
         bdir = Path(self.tuner_last_delivery["bundle_dir"]) if kind == "bundle" else None
         mismatches = (self.tuner_last_delivery or {}).get("config_mismatches") or []
+        judge_row = self._tuner_selected_model(self.tuner_judge_box) if self.tuner_use_judge.get() else None
         self.tuner_cancel.clear()
         self.tuner_progress = queue.SimpleQueue()
         def done(res):
             verdict = res["verdict"]
             if self.tuner_last_delivery is None:
-                self.tuner_last_delivery = {"kind": kind, "label": deliv.target}
+                self.tuner_last_delivery = {
+                    "id": f"del-{uuid.uuid4().hex[:10]}", "profile_id": prof["id"],
+                    "run_id": (self.tuner_active_run or {}).get("id"), "created_at": int(time.time()),
+                    "kind": kind, "label": deliv.target,
+                }
+            self.tuner_last_delivery["regression_run_id"] = res.get("id")
             self.tuner_last_delivery["regression_label"] = verdict["label"]
-            self.tuner_last_delivery["regression_report"] = res
+            self.tuner_last_delivery["regression_verdict"] = verdict
+            self.tuner_store.save_delivery(self.tuner_last_delivery)
             self._tuner_update_delivery_badges()
             self.tuner_status.set(f"交付回归：{verdict['label']} · {'；'.join(verdict.get('reasons') or [])}")
         self.run(lambda: t.run_regression(base, deliv, prof, dev_cases, delivery_kind=kind, bundle_dir=bdir,
-                                          config_mismatches=mismatches, stop=self.tuner_cancel.is_set,
+                                          config_mismatches=mismatches, judge_row=judge_row, stop=self.tuner_cancel.is_set,
                                           progress=self.tuner_progress.put), done)
 
     def tuner_export_report(self):

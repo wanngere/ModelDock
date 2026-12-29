@@ -63,12 +63,16 @@ def _http_json(backend, port, path, payload=None, timeout=180, auth=True):
         conn.close()
 
 
+def _model_identity(row):
+    return (row.backend, row.port, row.key, row.state, row.instance, row.kind)
+
+
 def check_local_model(row):
     client = Client(row.backend, row.port)
     if row.state not in ("loaded", "single") or row.kind != "llm":
         raise FatalBackendError("请选择已加载的本地对话模型")
     live_rows = client.models()
-    if row not in live_rows:
+    if _model_identity(row) not in {_model_identity(r) for r in live_rows}:
         raise FatalBackendError("模型状态已变化或未加载，请刷新列表后重试")
     if "cloud" in row.key.lower():
         raise FatalBackendError("仅支持本地模型，拒绝云端模型")
@@ -566,12 +570,15 @@ def run_experiment(plan, snapshot, target_row, judge_row=None,
                     raise StopIteration()
                 progress(f"裁判阶段 · 第 {j_idx}/{len(judge_targets)} 条")
                 j_msgs = ts.build_judge_messages(c, obs["text"])
-                j_resp = chat_once(judge_row, j_msgs, {"temperature": 0.0, "max_tokens": 256, "seed": 42}, timeout=timeout)
+                j_max = 2048 if any(k in judge_row.target.lower() for k in ("qwen3", "deepseek-r1", "qwq", "-r1", "r1:", "thinking")) else 1024
+                j_resp = chat_once(judge_row, j_msgs, {"temperature": 0.0, "max_tokens": j_max, "seed": 42}, timeout=timeout)
+                obs["judge_seconds"] = j_resp["seconds"]
+                obs["judge_request"] = j_resp["request"]
                 if j_resp["error"]:
                     obs["judge_score"] = None
                     obs["judge_error"] = f"judge_{j_resp['error']}"
                 else:
-                    sc, reason, jerr = ts.parse_judge_reply(j_resp["raw"] or j_resp["text"], j_resp["thinking"])
+                    sc, reason, jerr = ts.parse_judge_reply(j_resp["text"], j_resp["thinking"])
                     obs["judge_score"] = sc
                     obs["judge_reason"] = reason
                     obs["judge_error"] = jerr
@@ -651,6 +658,8 @@ _TAG_RE = re.compile(r"^[a-z0-9._-]+(?:/[a-z0-9._-]+)?(?::[a-z0-9._-]+)?$")
 
 def normalize_ollama_tag(name):
     raw = (name or "").strip().lower()
+    if raw.startswith("library/"):
+        raw = raw[len("library/"):]
     if not raw or len(raw) > 128 or not _TAG_RE.fullmatch(raw):
         raise ValueError(f"非法的 Ollama 模型标签：{name}")
     if ":" not in raw:
@@ -685,8 +694,8 @@ def render_system_with_few_shots(system_prompt, few_shots, mode="native_messages
 
 
 def _modelfile_quote(text, label):
-    if '"""' in text or "\x00" in text:
-        raise ValueError(f"{label} 包含三引号 \"\"\" 或空字符，无法无损写入 Modelfile，请修改后重试")
+    if '"""' in text or "\x00" in text or text.startswith('"') or text.endswith('"'):
+        raise ValueError(f"{label} 包含三引号 \"\"\"、首尾引号或空字符，无法无损写入 Modelfile，请修改后重试")
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
     return f'"""{text}"""'
@@ -879,8 +888,11 @@ def export_bundle(dest_parent, profile, base_meta, few_shot_mode="native_message
     return target
 
 
+_REQUIRED_BUNDLE_FILES = ("profile.json", "system_prompt.txt", "few_shot.json", "llama-server-args.txt", "README.txt")
+
+
 def verify_bundle_manifest(bundle_dir):
-    folder = Path(bundle_dir)
+    folder = Path(bundle_dir).resolve()
     mpath = folder / "manifest.json"
     if not mpath.is_file():
         return False, ["缺少 manifest.json"]
@@ -888,9 +900,21 @@ def verify_bundle_manifest(bundle_dir):
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return False, [f"无法读取 manifest.json：{exc}"]
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files:
+        return False, ["manifest.json 缺少有效文件摘要列表"]
     errors = []
-    for fname, expected_hash in (manifest.get("files") or {}).items():
-        fpath = folder / fname
+    for req in _REQUIRED_BUNDLE_FILES:
+        if req not in files:
+            errors.append(f"manifest.json 缺少必需文件项：{req}")
+    for fname, expected_hash in files.items():
+        if not isinstance(fname, str) or "/" in fname or "\\" in fname or ".." in fname or Path(fname).is_absolute():
+            errors.append(f"非法清单文件名（疑似路径穿越）：{fname}")
+            continue
+        fpath = (folder / fname).resolve()
+        if fpath.parent != folder:
+            errors.append(f"文件路径越界：{fname}")
+            continue
         if not fpath.is_file():
             errors.append(f"缺少文件：{fname}")
             continue
@@ -902,10 +926,11 @@ def verify_bundle_manifest(bundle_dir):
 
 def run_regression(base_row, delivered_row, profile, regression_cases, delivery_kind="ollama",
                    bundle_dir=None, config_mismatches=(), max_drop_pp=2.0, min_coverage=0.95,
-                   repeat_count=1, seeds=None, stop=lambda: False, progress=lambda _: None, timeout=180):
+                   repeat_count=1, seeds=None, judge_row=None, stop=lambda: False, progress=lambda _: None, timeout=180):
     cases = [td.validate_case(c) for c in (regression_cases or [])]
     if not cases:
         raise ValueError("回归题集不能为空")
+    bundle_baked_params = None
     if delivery_kind == "bundle":
         if not bundle_dir:
             return {"verdict": {"code": "unverified", "label": "未验证", "reasons": ["未提供已导出配置包目录"]}}
@@ -914,12 +939,16 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
             return {"verdict": {"code": "regression_failed", "label": "回归失败", "reasons": ["配置包清单校验失败"] + m_errs}}
         bundle_sys = (Path(bundle_dir) / "system_prompt.txt").read_text(encoding="utf-8")
         bundle_shots = json.loads((Path(bundle_dir) / "few_shot.json").read_text(encoding="utf-8"))
+        manifest = json.loads((Path(bundle_dir) / "manifest.json").read_text(encoding="utf-8"))
+        bundle_baked_params = manifest.get("baked_params") or {}
     else:
         bundle_sys, bundle_shots = "", []
 
     try:
         check_local_model(base_row)
         check_local_model(delivered_row)
+        if judge_row is not None:
+            check_local_model(judge_row)
     except Exception as exc:
         return {"verdict": {"code": "unverified", "label": "未验证", "reasons": [str(exc)]}}
 
@@ -932,10 +961,31 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
         "params": params,
     }
     ctrl_only = {"max_tokens": params.get("max_tokens", 512)}
+    reg_policy = {"rubric_source": "judge" if judge_row else "human", "rubric_pass_line": 80}
 
     rid = f"reg-{uuid.uuid4().hex[:10]}"
     observations = []
+    default_checks = []
     status = "completed"
+
+    def _maybe_judge(ev, case_obj):
+        if judge_row is None or ev.get("error"):
+            return ev
+        mode = (case_obj.get("comparison") or {}).get("mode") or "rules_only"
+        if mode != "rubric" and not case_obj.get("rubric"):
+            return ev
+        j_msgs = ts.build_judge_messages(case_obj, ev["text"])
+        j_max = 2048 if any(k in judge_row.target.lower() for k in ("qwen3", "deepseek-r1", "qwq", "-r1", "r1:", "thinking")) else 1024
+        j_resp = chat_once(judge_row, j_msgs, {"temperature": 0.0, "max_tokens": j_max, "seed": 42}, timeout=timeout)
+        if j_resp["error"]:
+            ev["judge_score"] = None
+            ev["judge_error"] = f"judge_{j_resp['error']}"
+        else:
+            sc, reason, jerr = ts.parse_judge_reply(j_resp["text"], j_resp["thinking"])
+            ev["judge_score"] = sc
+            ev["judge_reason"] = reason
+            ev["judge_error"] = jerr
+        return ts.evaluate_observation(ev, case_obj, reg_policy)
 
     try:
         # Phase 1: Reference side (base + frozen Arm D)
@@ -952,7 +1002,7 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
                     "run_id": rid, "case_id": c["id"], "repeat_index": r, "arm_id": "A",
                     "text": resp["text"], "thinking": resp["thinking"], "error": resp["error"],
                     "truncated": resp["truncated"], "seconds": resp["seconds"], "status": "done",
-                }, c, {})
+                }, c, reg_policy)
                 observations.append(ev)
 
         # Phase 2: Delivered side (controlled: NO re-injected prompt/few-shot/baked params for Ollama!)
@@ -968,17 +1018,16 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
                     deliv_params = {**ctrl_only, "seed": seed}
                 else:
                     deliv_msgs = _arm_messages({"system_prompt": bundle_sys, "few_shots": bundle_shots}, c["prompt"])
-                    deliv_params = {**params, "seed": seed}
+                    deliv_params = {**(bundle_baked_params or {}), **ctrl_only, "seed": seed}
                 resp = chat_once(delivered_row, deliv_msgs, deliv_params, timeout=timeout)
                 ev = ts.evaluate_observation({
                     "run_id": rid, "case_id": c["id"], "repeat_index": r, "arm_id": "D",
                     "text": resp["text"], "thinking": resp["thinking"], "error": resp["error"],
                     "truncated": resp["truncated"], "seconds": resp["seconds"], "status": "done",
-                }, c, {})
+                }, c, reg_policy)
                 observations.append(ev)
 
         # Phase 3: Default-call check on critical cases (no seed / max_tokens override)
-        default_checks = []
         crit_cases = [c for c in cases if c.get("critical")]
         for idx, c in enumerate(crit_cases, 1):
             if stop():
@@ -990,14 +1039,20 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
                 d_params = {}
             else:
                 d_msgs = _arm_messages({"system_prompt": bundle_sys, "few_shots": bundle_shots}, c["prompt"])
-                d_params = {k: params[k] for k in BAKED_PARAM_KEYS if k in params}
+                d_params = dict(bundle_baked_params or {})
             resp = chat_once(delivered_row, d_msgs, d_params, timeout=timeout)
             ev = ts.evaluate_observation({
                 "run_id": rid, "case_id": c["id"], "repeat_index": 0, "arm_id": "DEFAULT",
                 "text": resp["text"], "thinking": resp["thinking"], "error": resp["error"],
                 "truncated": resp["truncated"], "seconds": resp["seconds"], "status": "done",
-            }, c, {})
+            }, c, reg_policy)
             default_checks.append(ev)
+
+        # Phase 4: Batch judge calls at the end if judge_row provided
+        if judge_row is not None:
+            case_map = {c["id"]: c for c in cases}
+            observations = [_maybe_judge(o, case_map[o["case_id"]]) for o in observations]
+            default_checks = [_maybe_judge(d, case_map[d["case_id"]]) for d in default_checks]
     except StopIteration:
         default_checks = []
     except FatalBackendError as exc:
@@ -1006,7 +1061,7 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
     plan_stub = {
         "mode": "quick_ab", "purpose": "regression", "split": "dev",
         "cases": cases, "arms": ["A", "D"], "repeat_count": repeats,
-        "scoring_policy": {}, "acceptance_policy": {},
+        "scoring_policy": reg_policy, "acceptance_policy": {},
     }
     summary = ts.summarize_run(plan_stub, observations, [], run_status=status)
     ref_arm = summary["arms"]["A"]
@@ -1015,15 +1070,21 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
     delta_pp = ad["pass_rate_delta_pp"]
     cov = ad["comparable_coverage"]
 
-    # Regression verdict priority (spec §8.4)
+    # Regression verdict priority (spec §8.4): explicit failures -> insufficient_evidence -> passed
     fail_reasons = []
     if config_mismatches:
         fail_reasons.extend(list(config_mismatches))
-    if del_arm["critical_passed"] < del_arm["critical_total"]:
-        fail_reasons.append(f"受控回归关键题未全通过（{del_arm['critical_passed']}/{del_arm['critical_total']}）")
-    default_crit_fails = [d["case_id"] for d in default_checks if d.get("task_pass") is not True]
+    del_crit_fails = [
+        o["case_id"] for o in observations
+        if o["arm_id"] == "D" and next(c for c in cases if c["id"] == o["case_id"]).get("critical")
+        and o.get("task_pass") is False
+    ]
+    if del_crit_fails:
+        fail_reasons.append(f"受控回归关键题失败：{', '.join(sorted(set(del_crit_fails)))}")
+    default_crit_fails = [d["case_id"] for d in default_checks if d.get("task_pass") is False]
     if default_crit_fails:
         fail_reasons.append(f"默认调用关键题失败：{', '.join(default_crit_fails)}")
+    default_crit_pending = [d["case_id"] for d in default_checks if d.get("task_pass") is None]
     if delta_pp is not None and delta_pp < -float(max_drop_pp):
         fail_reasons.append(f"交付通过率下降 {abs(delta_pp):.1f} 个百分点（允许 ≤ {max_drop_pp:.1f}）")
     if (ref_arm["request_success_rate"] is not None and del_arm["request_success_rate"] is not None
@@ -1034,8 +1095,8 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
         verdict = {"code": "unverified", "label": "未验证", "reasons": [f"回归状态为 {status}"]}
     elif fail_reasons:
         verdict = {"code": "regression_failed", "label": "回归失败", "reasons": fail_reasons}
-    elif cov < float(min_coverage) * 100.0 or del_arm["pending"] > 0 or ref_arm["pending"] > 0:
-        verdict = {"code": "insufficient_evidence", "label": "证据不足", "reasons": [f"可比较覆盖率 {cov:.1f}% 低于 {min_coverage * 100:.1f}% 或存在待判定题"]}
+    elif cov < float(min_coverage) * 100.0 or del_arm["pending"] > 0 or ref_arm["pending"] > 0 or default_crit_pending:
+        verdict = {"code": "insufficient_evidence", "label": "证据不足", "reasons": [f"可比较覆盖率 {cov:.1f}% 低于 {min_coverage * 100:.1f}% 或存在待裁判/待复核题"]}
     else:
         verdict = {"code": "regression_passed", "label": "回归通过", "reasons": [f"参考 {ref_arm['full_pass_rate']:.1f}% → 交付 {del_arm['full_pass_rate']:.1f}%（差值 {delta_pp:+.1f} pp）"]}
 
