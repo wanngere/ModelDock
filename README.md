@@ -4,9 +4,7 @@
 
 评分器 2.1 对已完成的独立测试按来源组配对抽样（固定种子 42，1000 次），显示全量通过率差的 95% 百分位区间。达到提升阈值但区间下界未超过零或无法估计时，显示证据不足。来源组较少时区间仅供参考。
 
-以下下载链接仍为已发布的 **v0.9**。
-
-[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.9/ModelDock-0.9-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.9)
+[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.9.1/ModelDock-0.9.1-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.9.1)
 
 Windows 11 x64 便携版。双击 ModelDock-0.9-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只访问本机 127.0.0.1 的服务端口，Ollama 等其他程序的网络行为由各自配置决定。
 

@@ -3,16 +3,16 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Draft release tag (v0.9)
+        description: Draft release tag (v0.9.1)
         required: true
-        default: v0.9
+        default: v0.9.1
 permissions:
   contents: write
 jobs:
   package:
-    if: github.ref == 'refs/heads/main' && inputs.version == 'v0.9'
+    if: github.ref == 'refs/heads/fix/v0.9.1' && inputs.version == 'v0.9.1'
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       PYTHONUTF8: '1'
     steps:
@@ -24,7 +24,17 @@ jobs:
           python-version: '3.12'
           architecture: x64
       - run: python -m pip install -r requirements-build.txt
-      - run: python -m unittest -v
+      - name: Run full Windows suite including Tk UI
+        shell: python
+        run: |
+          import unittest
+          from portable import VERSION
+          if VERSION != "0.9.1":
+              raise SystemExit("Unexpected package version")
+          suite = unittest.defaultTestLoader.discover(".")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped or result.testsRun < 121:
+              raise SystemExit("Failed or incomplete Windows suite")
       - run: .\build.bat
       - name: Exercise offline packaging and rollback with the built EXE
         run: python -m unittest -v test_portable.PackageTests.test_portable
@@ -35,13 +45,14 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Smoke test failed ($($p.ExitCode))" }
       - name: Prepare verified release files
         run: |
-          Copy-Item dist\ModelDock.exe ModelDock-0.9-win-x64.exe
-          git archive --format=zip --prefix=ModelDock/ -o ModelDock-0.9-source.zip HEAD
-          Get-FileHash ModelDock-0.9-* -Algorithm SHA256 | ForEach-Object {
+          Copy-Item dist\ModelDock.exe ModelDock-0.9.1-win-x64.exe
+          git archive --format=zip --prefix=ModelDock/ -o ModelDock-0.9.1-source.zip HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Source archive failed" }
+          Get-FileHash ModelDock-0.9.1-* -Algorithm SHA256 | ForEach-Object {
             $_.Hash.ToLower() + '  ' + (Split-Path $_.Path -Leaf)
           } | Set-Content SHA256SUMS.txt -Encoding ascii
       - name: Stage assets for review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.9 --draft --target $env:GITHUB_SHA -t "ModelDock v0.9 · 领域能力优化与交付回归" -F RELEASE.md ModelDock-0.9-win-x64.exe ModelDock-0.9-source.zip SHA256SUMS.txt
+          gh release create v0.9.1 --draft --target $env:GITHUB_SHA -t "ModelDock v0.9.1 · 领域评测可靠性与稳定性修复" -F RELEASE.md ModelDock-0.9.1-win-x64.exe ModelDock-0.9.1-source.zip SHA256SUMS.txt
