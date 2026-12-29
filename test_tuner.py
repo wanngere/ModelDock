@@ -1,6 +1,8 @@
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -426,6 +428,270 @@ class TestScoringAndSummary(unittest.TestCase):
         self.assertAlmostEqual(summary["pairs"]["A_vs_D"]["pass_rate_delta_pp"], -23.0)
         self.assertAlmostEqual(summary["pairs"]["A_vs_D"]["comparable_coverage"], 60.0)
         self.assertEqual(summary["verdict"]["code"], "insufficient_evidence")
+
+
+def _start_mock_server(handler_fn):
+    recorded = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _dispatch(self, method):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length else b""
+            body = json.loads(raw.decode("utf-8")) if raw else None
+            recorded.append({"method": method, "path": self.path, "body": body})
+            status, payload = handler_fn(method, self.path, body, recorded)
+            data = json.dumps(payload).encode("utf-8") if isinstance(payload, (dict, list)) else str(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self._dispatch("GET")
+
+        def do_POST(self):
+            self._dispatch("POST")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    return server, server.server_address[1], recorded
+
+
+class TestExperimentEngine(unittest.TestCase):
+    def _dev_cases(self):
+        return [
+            {
+                "id": "d1", "group_id": "g1", "source": "manual", "split": "dev", "title": "题1",
+                "prompt": "问题1", "rules": {"must_include": ["OK"]}, "required_checks": ["must_include[0]"],
+                "expected": "OK", "comparison": {"mode": "exact"}, "rubric": "", "critical": True,
+            },
+            {
+                "id": "d2", "group_id": "g2", "source": "manual", "split": "dev", "title": "题2",
+                "prompt": "问题2", "rules": {"must_include": ["OK"]}, "required_checks": ["must_include[0]"],
+                "expected": "OK", "comparison": {"mode": "exact"}, "rubric": "", "critical": False,
+            },
+        ]
+
+    def test_t07_ablation_arms_repeats_and_phase_batching(self):
+        from engines import Model, OLLAMA
+        import tuner_data as td
+        import tuner_engine as te
+
+        def handle(method, path, body, rec):
+            if path == "/api/tags":
+                return 200, {"models": [{"name": "qwen2.5:7b", "digest": "sha256:aaa"}]}
+            if path == "/api/ps":
+                return 200, {"models": [{"name": "qwen2.5:7b", "size_vram": 4096 * 1048576}]}
+            if path == "/api/show":
+                return 200, {"details": {"quantization_level": "Q4_K_M"}, "template": "{{ .Prompt }}", "parameters": "num_ctx 4096"}
+            if path == "/api/chat":
+                msgs = body["messages"]
+                has_sys = any(m["role"] == "system" for m in msgs)
+                content = "OK" if has_sys else "NO"
+                return 200, {"message": {"role": "assistant", "content": content}, "done_reason": "stop"}
+            return 404, {"error": "not found"}
+
+        srv, port, rec = _start_mock_server(handle)
+        try:
+            row = Model(OLLAMA, port, "qwen2.5:7b", "loaded")
+            prof = td.new_profile("DBA", template="code")
+            prof["few_shots"] = [{"user": "ex_u", "assistant": "ex_a"}]
+            prof["params"] = {**td.DEFAULT_PARAMS, "temperature": 0.25, "num_ctx": 8192}
+            prof["cases"] = self._dev_cases()
+            ds = td.freeze_dataset("ds1", 1, prof["cases"])
+
+            plan = te.build_plan(prof, ds, mode="ablation", repeat_count=3, seeds=[42, 43, 44])
+            budget = te.estimate_budget(plan)
+            self.assertEqual(budget["infer_calls"], 24)
+
+            meta = te.check_local_model(row)
+            snap = te.build_snapshot(plan, prof, ds, meta)
+            res = te.run_experiment(plan, snap, row)
+            self.assertEqual(res["status"], "completed")
+
+            chats = [r["body"] for r in rec if r["path"] == "/api/chat"]
+            self.assertEqual(len(chats), 24)
+            # Verify no session accumulation: max messages is system + 1 few_shot pair + user = 4
+            self.assertTrue(all(len(c["messages"]) <= 4 for c in chats))
+            # Verify arm A has 1 message (user only), arm B has 2, arm C/D have 4
+            msg_lens = sorted({len(c["messages"]) for c in chats})
+            self.assertEqual(msg_lens, [1, 2, 4])
+            # Verify seeds [42, 43, 44] used
+            used_seeds = {c["options"]["seed"] for c in chats}
+            self.assertEqual(used_seeds, {42, 43, 44})
+
+            # Identical-arm dedup when few_shots empty -> C reuses B
+            prof_no_fs = {**prof, "few_shots": []}
+            plan2 = te.build_plan(prof_no_fs, ds, mode="ablation", repeat_count=1, seeds=[42])
+            self.assertEqual(plan2["arm_specs"]["C"]["reused_from"], "B")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_t09_unsupported_params_and_attribution_guard(self):
+        from engines import Model, STUDIO
+        import tuner_engine as te
+
+        def handle(method, path, body, rec):
+            if path == "/api/v1/models":
+                return 200, {"models": [{"key": "qwen-local", "type": "llm", "loaded_instances": [{"id": "inst-1"}]}]}
+            if path == "/v1/chat/completions":
+                return 200, {"choices": [{"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}]}
+            return 404, {"error": "not found"}
+
+        srv, port, rec = _start_mock_server(handle)
+        try:
+            row = Model(STUDIO, port, "qwen-local", "loaded", instance="inst-1")
+            out = te.chat_once(row, [{"role": "user", "content": "hi"}], {"temperature": 0.2, "num_ctx": 8192, "seed": 42})
+            self.assertEqual(out["param_evidence"]["num_ctx"]["source"], "unsupported")
+            self.assertEqual(out["param_evidence"]["seed"]["source"], "unknown")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_t11_fault_taxonomy_cancel_and_abort(self):
+        from engines import Model, OLLAMA
+        import tuner_data as td
+        import tuner_engine as te
+
+        state = {"chat_calls": 0, "mode": "single_500"}
+
+        def handle(method, path, body, rec):
+            if path == "/api/tags":
+                return 200, {"models": [{"name": "m1:latest", "digest": "sha256:111"}]}
+            if path == "/api/ps":
+                return 200, {"models": [{"name": "m1:latest", "size_vram": 1024 * 1048576}]}
+            if path == "/api/show":
+                return 200, {"details": {}}
+            if path == "/api/chat":
+                state["chat_calls"] += 1
+                if state["mode"] == "single_500" and state["chat_calls"] == 1:
+                    return 500, {"error": "boom"}
+                if state["mode"] == "auth_401":
+                    return 401, {"error": "unauthorized"}
+                return 200, {"message": {"role": "assistant", "content": "OK"}, "done_reason": "stop"}
+            return 404, {"error": "nf"}
+
+        srv, port, _ = _start_mock_server(handle)
+        try:
+            row = Model(OLLAMA, port, "m1:latest", "loaded")
+            prof = td.new_profile("P", template="code")
+            prof["cases"] = self._dev_cases()
+            ds = td.freeze_dataset("ds", 1, prof["cases"])
+            plan = te.build_plan(prof, ds, mode="quick_ab", repeat_count=1, seeds=[42])
+            snap = te.build_snapshot(plan, prof, ds, te.check_local_model(row))
+
+            # Single 500 continues and records error
+            res = te.run_experiment(plan, snap, row)
+            self.assertEqual(res["status"], "completed")
+            self.assertTrue(any(o["error"].startswith("http_500") for o in res["observations"]))
+            self.assertEqual(len(res["observations"]), 4)
+
+            # Cancel mid-run preserves partial results and marks rest not_run; exposure hook fires first
+            state["mode"] = "ok"
+            exposed = []
+            stop_flag = {"v": False}
+            def on_obs(_):
+                stop_flag["v"] = True
+            plan_t = te.build_plan(prof, td.freeze_dataset("dst", 1, [{**c, "split": "test"} for c in self._dev_cases()]), mode="independent_test")
+            snap_t = te.build_snapshot(plan_t, prof, ds, te.check_local_model(row))
+            res_c = te.run_experiment(
+                plan_t, snap_t, row,
+                stop=lambda: stop_flag["v"],
+                on_observation=on_obs,
+                before_first_test_request=lambda: exposed.append(True),
+            )
+            self.assertEqual(exposed, [True])
+            self.assertEqual(res_c["status"], "cancelled")
+            self.assertTrue(any(o.get("status") == "not_run" for o in res_c["observations"]))
+
+            # Fatal 401 aborts immediately
+            state["mode"] = "auth_401"
+            res_a = te.run_experiment(plan, snap, row)
+            self.assertEqual(res_a["status"], "aborted")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_t12_snapshot_offline_rescore_and_replay_diff(self):
+        import tuner_data as td
+        import tuner_engine as te
+
+        prof = td.new_profile("P", template="code")
+        prof["cases"] = self._dev_cases()
+        ds = td.freeze_dataset("ds", 1, prof["cases"])
+        plan = te.build_plan(prof, ds, mode="quick_ab", repeat_count=1, seeds=[42])
+        snap = te.build_snapshot(plan, prof, ds, {"backend": "Ollama", "model": "qwen2.5:7b", "digest": "sha256:old", "template": "tplA"})
+
+        # Mutate live profile after snapshot
+        prof["cases"][0]["expected"] = "CHANGED"
+        obs = [
+            {"run_id": "r1", "case_id": "d1", "repeat_index": 0, "arm_id": "A", "text": "NO", "error": "", "truncated": False, "seconds": 0.4},
+            {"run_id": "r1", "case_id": "d1", "repeat_index": 0, "arm_id": "D", "text": "OK", "error": "", "truncated": False, "seconds": 0.4},
+            {"run_id": "r1", "case_id": "d2", "repeat_index": 0, "arm_id": "A", "text": "OK", "error": "", "truncated": False, "seconds": 0.4},
+            {"run_id": "r1", "case_id": "d2", "repeat_index": 0, "arm_id": "D", "text": "OK", "error": "", "truncated": False, "seconds": 0.4},
+        ]
+        rescored = te.rescore_offline(snap, obs, [])
+        self.assertAlmostEqual(rescored["summary"]["arms"]["D"]["full_pass_rate"], 100.0)
+
+        diffs = te.compare_replay_env(snap, {"backend": "Ollama", "model": "qwen2.5:7b", "digest": "sha256:new", "template": "tplB"})
+        self.assertTrue(any("digest" in d or "摘要" in d for d in diffs))
+        self.assertTrue(any("模板" in d or "template" in d for d in diffs))
+
+    def test_draft_and_budgeted_suggest_dev_only(self):
+        from engines import Model, OLLAMA
+        import tuner_data as td
+        import tuner_engine as te
+
+        def handle(method, path, body, rec):
+            if path == "/api/tags":
+                return 200, {"models": [{"name": "qwen:7b", "digest": "sha256:1"}]}
+            if path == "/api/ps":
+                return 200, {"models": [{"name": "qwen:7b", "size_vram": 1024 * 1048576}]}
+            if path == "/api/show":
+                return 200, {"details": {}}
+            if path == "/api/chat":
+                user_txt = body["messages"][-1]["content"]
+                if "修订建议" in user_txt or "失败" in user_txt:
+                    reply = '<think>分析失败</think>```json\n{"diagnosis":"缺少JSON约束","system_prompt":"只输出JSON","few_shots":[],"params":{"temperature":0.1}}\n```'
+                else:
+                    reply = '<think>起草</think>{"system_prompt":"专业DBA","few_shots":[{"user":"建表","assistant":"CREATE TABLE t(id INT);"}],"params":{"temperature":9.9,"num_ctx":4096},"cases":[{"title":"建表","prompt":"写SQL","rules":{"must_include":["CREATE"]}}]}'
+                return 200, {"message": {"role": "assistant", "content": reply}, "done_reason": "stop"}
+            return 404, {"error": "nf"}
+
+        srv, port, rec = _start_mock_server(handle)
+        try:
+            row = Model(OLLAMA, port, "qwen:7b", "loaded")
+            draft = te.draft_profile(row, "只写 MySQL 8 SQL", "code")
+            self.assertEqual(draft["system_prompt"], "专业DBA")
+            self.assertEqual(draft["params"]["temperature"], 2.0)  # clamped
+            self.assertTrue(draft["warnings"])
+            self.assertEqual(draft["cases"][0]["split"], "dev")
+
+            prof = td.new_profile("P", template="code")
+            # Passing test-split observation must raise ValueError
+            with self.assertRaises(ValueError):
+                te.suggest_revision(row, prof, [{"case_id": "t1", "split": "test", "arm_id": "D", "text": "x", "task_pass": False}], [])
+
+            # Budget check: 8 dev failed cases with 2000-char replies -> capped to <=5 cases and truncated replies
+            dev_obs = [
+                {"case_id": f"d{i}", "split": "dev", "arm_id": "D", "title": f"题{i}", "prompt": f"p{i}",
+                 "text": "X" * 2000, "task_pass": False, "machine_score": 20.0 + i, "rule_details": []}
+                for i in range(8)
+            ]
+            sugg = te.suggest_revision(row, prof, dev_obs, [])
+            self.assertEqual(sugg["diagnosis"], "缺少JSON约束")
+            last_prompt = [r["body"]["messages"][-1]["content"] for r in rec if r["path"] == "/api/chat"][-1]
+            self.assertNotIn("X" * 1000, last_prompt)
+            self.assertLessEqual(last_prompt.count("【失败题"), 5)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
