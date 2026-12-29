@@ -292,7 +292,11 @@ def validate_case(case, allow_exploratory=False):
     if not isinstance(case, dict):
         raise ValueError("测试题必须为字典")
     out = deepcopy(case)
-    out["id"] = str(out.get("id") or uuid.uuid4().hex[:8]).strip()
+    raw_id = out.get("id")
+    if "id" in out and raw_id is not None:
+        out["id"] = str(raw_id).strip()
+    else:
+        out["id"] = uuid.uuid4().hex[:8]
     out["title"] = str(out.get("title") or out["id"]).strip()
     out["prompt"] = str(out.get("prompt") or "").strip()
     if not out["prompt"]:

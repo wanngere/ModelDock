@@ -92,3 +92,27 @@ class WorkspaceTests(unittest.TestCase):
                   if app.graph.type(i) == "text"]
         self.assertIn("24.0%", labels)
         self.assertIn("—", labels)
+
+    def test_collapsed_nav_tooltip_clears_on_page_switch(self):
+        app = self.app
+        app.geometry("900x620")
+        app.update()
+        self.assertTrue(app.collapsed)
+        target_idx, target_btn = next((i, b) for i, b in app.tabs if i == 8)
+        app.nav_hover(target_btn, target_idx)
+        self.assertIsNotNone(getattr(app, "nav_tip", None))
+        app.page(target_idx)
+        self.assertIsNone(getattr(app, "nav_tip", None))
+
+    def test_home_service_probe_exception_does_not_crash_tick(self):
+        from concurrent.futures import Future
+        app = self.app
+        app.page(9)
+        bad = Future()
+        bad.set_exception(RuntimeError("probe boom"))
+        app.server_future = bad
+        app.server_due = 10**12
+        app.update_home()
+        self.assertIsNone(app.server_future)
+        self.assertIsNone(app.home_status)
+        self.assertIn("异常", app.scan_time.cget("text"))

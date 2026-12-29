@@ -227,6 +227,9 @@ class Workspace:
         self.sync_nav(self.current)
 
     def sync_nav(self, page):
+        if getattr(self, "nav_tip", None):
+            self.nav_tip.destroy()
+            self.nav_tip = None
         for i,b in self.tabs:
             fg = MINT if page==i else "#c7d5e9"
             b.configure(bg=SELECTED if page==i else NAVY, fg=fg, image=icon(b,i,fg,19))

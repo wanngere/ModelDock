@@ -842,18 +842,8 @@ class TunerUI:
         except ValueError as exc:
             self.tuner_status.set(str(exc))
             return
-        need_freeze = (latest_ds is None) or (t.sha256_json(latest_ds.get("cases") or []) != t.sha256_json(cur_validated))
-        if need_freeze:
-            next_ver = max((latest_ds["version"] if latest_ds else 0), int(prof.get("dataset_version", 0))) + 1
-            ds = t.freeze_dataset(prof["dataset_id"], next_ver, cur_validated)
-            self.tuner_store.save_dataset(ds)
-            prof["dataset_version"] = next_ver
-            self.tuner_profile["dataset_version"] = next_ver
-            self.tuner_store.save_profile(prof)
-        else:
-            ds = latest_ds
         if mode == "independent_test":
-            rep = t.check_leakage(ds["cases"], prof["system_prompt"], prof["few_shots"], include_near=False)
+            rep = t.check_leakage(cur_validated, prof["system_prompt"], prof["few_shots"], include_near=False)
             if rep["hard_leaks"]:
                 self.tuner_status.set(f"检测到 {len(rep['hard_leaks'])} 处跨集泄漏，已阻止独立测试。")
                 return
@@ -861,6 +851,9 @@ class TunerUI:
                 "复核短题干", f"以下测试题出现在系统指令中：{rep['short_matches'][:20]}。确认无泄漏并继续？"
             ):
                 return
+        need_freeze = (latest_ds is None) or (t.sha256_json(latest_ds.get("cases") or []) != t.sha256_json(cur_validated))
+        next_ver = max((latest_ds["version"] if latest_ds else 0), int(prof.get("dataset_version", 0))) + 1
+        ds = t.freeze_dataset(prof["dataset_id"], next_ver, cur_validated) if need_freeze else latest_ds
         try:
             plan = t.build_plan(prof, ds, mode=mode, repeat_count=repeats, judge_row=judge_row)
         except Exception as exc:
@@ -879,6 +872,12 @@ class TunerUI:
                 f"预计受测调用：{budget['infer_calls']} 次，裁判最多：{budget['max_judge_calls']} 次\n{note}\n开始执行？",
                 default="yes"):
                 return
+        if need_freeze:
+            self.tuner_store.save_dataset(ds)
+            prof["dataset_version"] = next_ver
+            saved_prof = self.tuner_store.save_profile(prof)
+            prof = saved_prof
+            self.tuner_profile = deepcopy(saved_prof)
 
         rid = f"run-{uuid.uuid4().hex[:12]}"
         self.tuner_run_id = rid

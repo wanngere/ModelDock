@@ -232,6 +232,9 @@ class Overview:
                     self.home_status=None
                     self.server_due=0
                 self.home_stamp=stamp(time.time())
+            except Exception:
+                self.home_status=None
+                self.scan_time.config(text="服务检查异常")
             finally:
                 self.server_future=None
         if now>=self.server_due and not self.server_future:

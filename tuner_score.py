@@ -481,7 +481,7 @@ def _paired_group_interval(cases, repeats, passes):
             total += count
         samples.append(100.0 * delta / total)
     samples.sort()
-    return [samples[24], samples[974]]
+    return [samples[24], samples[975]]
 
 
 def summarize_run(plan, observations, reviews, parallel_weight=False, run_status="completed", is_retest=False):
@@ -727,9 +727,14 @@ def summarize_run(plan, observations, reviews, parallel_weight=False, run_status
 
     # Conclusion verdict (spec §6.2)
     purpose = plan.get("purpose") or plan.get("mode") or "dev"
-    verdict = _compute_verdict(purpose, cases, arm_stats, pairs.get("A_vs_D"), acceptance, run_status, is_retest)
+    effective_status = (
+        "completed"
+        if run_status == "awaiting_review" and all(a.get("pending", 0) == 0 for a in arm_stats.values())
+        else run_status
+    )
+    verdict = _compute_verdict(purpose, cases, arm_stats, pairs.get("A_vs_D"), acceptance, effective_status, is_retest)
 
-    if purpose == "independent_test" and run_status == "completed" and "A_vs_D" in pairs:
+    if purpose == "independent_test" and effective_status == "completed" and "A_vs_D" in pairs:
         interval = _paired_group_interval(cases, repeats, arm_pass_map)
         pairs["A_vs_D"]["delta_ci95_pp"] = interval
         if verdict["code"] == "improved" and (interval is None or interval[0] <= 0):
