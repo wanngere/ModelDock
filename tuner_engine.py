@@ -640,3 +640,416 @@ def compare_replay_env(snapshot, current_meta):
     if snapshot.get("scorer_version") != ts.SCORER_VERSION:
         diffs.append(f"评分器版本不一致：原 {snapshot.get('scorer_version')} → 现 {ts.SCORER_VERSION}")
     return diffs
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Materialization (Ollama / Bundle) & Post-Delivery Regression
+# ---------------------------------------------------------------------------
+
+_TAG_RE = re.compile(r"^[a-z0-9._-]+(?:/[a-z0-9._-]+)?(?::[a-z0-9._-]+)?$")
+
+
+def normalize_ollama_tag(name):
+    raw = (name or "").strip().lower()
+    if not raw or len(raw) > 128 or not _TAG_RE.fullmatch(raw):
+        raise ValueError(f"非法的 Ollama 模型标签：{name}")
+    if ":" not in raw:
+        raw += ":latest"
+    return raw
+
+
+def suggest_ollama_tag(base_model, profile_name, version):
+    stem = re.sub(r"[^a-z0-9._-]+", "-", (base_model or "model").lower().split(":")[0]).strip("-")[:28] or "model"
+    slug = re.sub(r"[^a-z0-9._-]+", "-", (profile_name or "tuned").lower()).strip("-")[:24] or "tuned"
+    return normalize_ollama_tag(f"{stem}-{slug}:v{max(1, int(version or 1))}")
+
+
+def render_system_with_few_shots(system_prompt, few_shots, mode="native_messages"):
+    if mode not in FEW_SHOT_MODES:
+        raise ValueError(f"不支持的少样本固化模式：{mode}")
+    sys_text = (system_prompt or "").strip()
+    shots = [
+        {"user": str(fs["user"]), "assistant": str(fs.get("assistant", ""))}
+        for fs in (few_shots or [])
+        if isinstance(fs, dict) and str(fs.get("user", "")).strip()
+    ]
+    if mode == "system_only":
+        return sys_text, []
+    if mode == "fold_to_system":
+        if shots:
+            blocks = [f"示例 {i}：\n用户：{fs['user']}\n助手：{fs['assistant']}" for i, fs in enumerate(shots, 1)]
+            appendix = "\n\n【参考示例】\n" + "\n\n".join(blocks)
+            sys_text = (sys_text + appendix).strip()
+        return sys_text, []
+    return sys_text, shots
+
+
+def _modelfile_quote(text, label):
+    if '"""' in text or "\x00" in text:
+        raise ValueError(f"{label} 包含三引号 \"\"\" 或空字符，无法无损写入 Modelfile，请修改后重试")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return f'"""{text}"""'
+
+
+def build_modelfile(base_model, profile, few_shot_mode="native_messages"):
+    base = normalize_ollama_tag(base_model)
+    sys_text, shots = render_system_with_few_shots(
+        profile.get("system_prompt") or "", profile.get("few_shots") or [], few_shot_mode
+    )
+    lines = [f"FROM {base}"]
+    if sys_text:
+        lines.append("SYSTEM " + _modelfile_quote(sys_text, "系统指令"))
+    params = profile.get("params") or {}
+    for key in BAKED_PARAM_KEYS:
+        val = params.get(key)
+        if val is not None:
+            lines.append(f"PARAMETER {key} {val}")
+    for idx, fs in enumerate(shots, 1):
+        lines.append("MESSAGE user " + _modelfile_quote(fs["user"], f"示例 {idx} 用户输入"))
+        lines.append("MESSAGE assistant " + _modelfile_quote(fs["assistant"], f"示例 {idx} 助手回复"))
+    return "\n".join(lines) + "\n"
+
+
+def create_ollama_model(base_row, target_tag, profile, few_shot_mode="native_messages", allow_overwrite_digest=None):
+    if base_row.backend != OLLAMA:
+        raise ValueError("仅支持向 Ollama 后端派生本地标签")
+    check_local_model(base_row)
+    base_norm = normalize_ollama_tag(base_row.key)
+    target_norm = normalize_ollama_tag(target_tag)
+    if target_norm == base_norm:
+        raise ValueError("禁止覆盖原始基座模型标签，请使用新的派生标签名")
+
+    # Pre-submit tag check
+    status_t, tags_data, err_t = _http_json(OLLAMA, base_row.port, "/api/tags", timeout=10)
+    if err_t or not 200 <= status_t < 300:
+        raise RuntimeError(f"无法读取 Ollama 模型列表：{err_t or status_t}")
+    existing_map = {normalize_ollama_tag(m["name"]): m.get("digest", "") for m in (tags_data.get("models") or []) if m.get("name")}
+    if target_norm in existing_map:
+        cur_digest = existing_map[target_norm]
+        if allow_overwrite_digest is None:
+            raise ValueError(f"目标标签 {target_norm} 已存在（摘要 {cur_digest[:16]}），需显式二次确认覆盖")
+        if cur_digest != allow_overwrite_digest:
+            raise ValueError(f"目标标签 {target_norm} 在提交前已发生变化，已中止创建")
+
+    # Build & validate lossless Modelfile upfront
+    modelfile = build_modelfile(base_row.key, profile, few_shot_mode=few_shot_mode)
+    sys_text, shots = render_system_with_few_shots(
+        profile.get("system_prompt") or "", profile.get("few_shots") or [], few_shot_mode
+    )
+    baked_params = {k: profile["params"][k] for k in BAKED_PARAM_KEYS if k in (profile.get("params") or {}) and profile["params"][k] is not None}
+    messages = []
+    for fs in shots:
+        messages.append({"role": "user", "content": fs["user"]})
+        messages.append({"role": "assistant", "content": fs["assistant"]})
+
+    payload = {
+        "model": target_norm,
+        "from": base_row.key,
+        "system": sys_text,
+        "parameters": baked_params,
+        "stream": False,
+    }
+    if messages:
+        payload["messages"] = messages
+
+    used_fallback = False
+    status_c, data_c, err_c = _http_json(OLLAMA, base_row.port, "/api/create", payload, timeout=180)
+    if err_c:
+        raise RuntimeError(f"Ollama 派生请求失败：{err_c}")
+    if status_c == 400 and isinstance(data_c, dict) and "modelfile" in str(data_c.get("error", "")).lower():
+        used_fallback = True
+        legacy_payload = {"name": target_norm, "modelfile": modelfile, "stream": False}
+        status_c, data_c, err_c = _http_json(OLLAMA, base_row.port, "/api/create", legacy_payload, timeout=180)
+        if err_c:
+            raise RuntimeError(f"Ollama 旧版回退请求失败：{err_c}")
+    if not 200 <= status_c < 300 or (isinstance(data_c, dict) and data_c.get("error")):
+        raise RuntimeError(f"Ollama 派生失败 (HTTP {status_c})：{str(data_c)[:160]}")
+
+    # Post-create verification via /api/tags & /api/show
+    st_v, tags_v, _ = _http_json(OLLAMA, base_row.port, "/api/tags", timeout=10)
+    new_digest = ""
+    if 200 <= st_v < 300 and isinstance(tags_v, dict):
+        for m in tags_v.get("models") or []:
+            if m.get("name") and normalize_ollama_tag(m["name"]) == target_norm:
+                new_digest = m.get("digest", "")
+                break
+    mismatches = []
+    if not new_digest and not any(
+        m.get("name") and normalize_ollama_tag(m["name"]) == target_norm
+        for m in ((tags_v or {}).get("models") or [])
+    ):
+        mismatches.append("创建后在 /api/tags 中未找到新标签")
+
+    st_s, show_v, _ = _http_json(OLLAMA, base_row.port, "/api/show", {"model": target_norm}, timeout=15)
+    verified_cfg = {}
+    if 200 <= st_s < 300 and isinstance(show_v, dict):
+        verified_cfg = {"system": show_v.get("system", ""), "parameters": show_v.get("parameters", "")}
+        if sys_text and td.normalize_text(show_v.get("system", "")) != td.normalize_text(sys_text):
+            mismatches.append("派生模型 /api/show 中的 system 指令与预期不一致")
+    return {
+        "tag": target_norm,
+        "digest": new_digest or "unknown",
+        "modelfile": modelfile,
+        "used_fallback": used_fallback,
+        "verified_config": verified_cfg,
+        "config_mismatches": mismatches,
+    }
+
+
+def _file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def export_bundle(dest_parent, profile, base_meta, few_shot_mode="native_messages", include_dev_cases=True):
+    parent = Path(dest_parent).resolve()
+    if not parent.is_dir():
+        raise ValueError("导出父目录不存在")
+    slug = re.sub(r"[^a-z0-9_-]+", "-", (profile.get("name") or "profile").lower()).strip("-")[:32] or "profile"
+    ver = max(1, int(profile.get("version") or 1))
+    folder_name = f"ModelDock-profile-{slug}-v{ver}"
+    if ".." in folder_name or "/" in folder_name or "\\" in folder_name:
+        raise ValueError("非法导出目录名")
+    target = parent / folder_name
+    if target.exists():
+        raise FileExistsError(f"目标目录已存在，拒绝覆盖：{target}")
+    target.mkdir(parents=False, exist_ok=False)
+
+    sys_text, shots = render_system_with_few_shots(
+        profile.get("system_prompt") or "", profile.get("few_shots") or [], few_shot_mode
+    )
+    safe_profile = deepcopy(profile)
+    # Strip held-out test cases unconditionally
+    if include_dev_cases:
+        safe_profile["cases"] = [c for c in (safe_profile.get("cases") or []) if (c.get("split") or "dev") == "dev"]
+    else:
+        safe_profile["cases"] = []
+
+    params = profile.get("params") or {}
+    llama_args = [
+        "# llama-server 建议参数（仅包含固化模型参数，不含评测用 seed/max_tokens）",
+        f"--ctx-size {params.get('num_ctx', 4096)}",
+        f"--temp {params.get('temperature', 0.3)}",
+        f"--top-p {params.get('top_p', 0.9)}",
+        f"--repeat-penalty {params.get('repeat_penalty', 1.1)}",
+        "# 系统指令与少样本需由客户端加载 system_prompt.txt 与 few_shot.json 组装发送",
+    ]
+    readme = (
+        f"ModelDock 领域配置包 · {profile.get('name')} v{ver}\n"
+        f"基座：{base_meta.get('backend', '')} / {base_meta.get('model', '')}\n"
+        f"少样本模式：{few_shot_mode}\n\n"
+        "1. LM Studio：新建 Preset，粘贴 system_prompt.txt 至 System Prompt，按需填入温度/top_p/repeat_penalty。\n"
+        "2. llama.cpp：参考 llama-server-args.txt 启动 llama-server，并在客户端加载 system_prompt.txt 与 few_shot.json。\n"
+        "3. 未固化参数：seed 与 max_tokens 仅用于评测控制，未固化进客户端默认设置。\n"
+        "4. 验证：启动目标服务后，在 ModelDock 能力优化 -> 固化交付页连接目标并执行交付回归。\n"
+    )
+
+    files = {
+        "profile.json": json.dumps(safe_profile, ensure_ascii=False, indent=2),
+        "system_prompt.txt": sys_text,
+        "few_shot.json": json.dumps(shots, ensure_ascii=False, indent=2),
+        "llama-server-args.txt": "\n".join(llama_args) + "\n",
+        "README.txt": readme,
+    }
+    file_hashes = {}
+    for fname, content in files.items():
+        fpath = target / fname
+        fpath.write_text(content, encoding="utf-8")
+        file_hashes[fname] = _file_sha256(fpath)
+
+    manifest = {
+        "schema_version": td.SCHEMA_VERSION,
+        "profile_id": profile.get("id"),
+        "profile_name": profile.get("name"),
+        "profile_version": ver,
+        "base_meta": base_meta,
+        "few_shot_mode": few_shot_mode,
+        "baked_params": {k: params.get(k) for k in BAKED_PARAM_KEYS},
+        "unbaked_control_params": ["max_tokens", "seed"],
+        "requires_client_assembly": True,
+        "files": file_hashes,
+        "exported_at": int(time.time()),
+    }
+    (target / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return target
+
+
+def verify_bundle_manifest(bundle_dir):
+    folder = Path(bundle_dir)
+    mpath = folder / "manifest.json"
+    if not mpath.is_file():
+        return False, ["缺少 manifest.json"]
+    try:
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, [f"无法读取 manifest.json：{exc}"]
+    errors = []
+    for fname, expected_hash in (manifest.get("files") or {}).items():
+        fpath = folder / fname
+        if not fpath.is_file():
+            errors.append(f"缺少文件：{fname}")
+            continue
+        actual = _file_sha256(fpath)
+        if actual != expected_hash:
+            errors.append(f"文件摘要不匹配（已被修改）：{fname}")
+    return len(errors) == 0, errors
+
+
+def run_regression(base_row, delivered_row, profile, regression_cases, delivery_kind="ollama",
+                   bundle_dir=None, config_mismatches=(), max_drop_pp=2.0, min_coverage=0.95,
+                   repeat_count=1, seeds=None, stop=lambda: False, progress=lambda _: None, timeout=180):
+    cases = [td.validate_case(c) for c in (regression_cases or [])]
+    if not cases:
+        raise ValueError("回归题集不能为空")
+    if delivery_kind == "bundle":
+        if not bundle_dir:
+            return {"verdict": {"code": "unverified", "label": "未验证", "reasons": ["未提供已导出配置包目录"]}}
+        ok_m, m_errs = verify_bundle_manifest(bundle_dir)
+        if not ok_m:
+            return {"verdict": {"code": "regression_failed", "label": "回归失败", "reasons": ["配置包清单校验失败"] + m_errs}}
+        bundle_sys = (Path(bundle_dir) / "system_prompt.txt").read_text(encoding="utf-8")
+        bundle_shots = json.loads((Path(bundle_dir) / "few_shot.json").read_text(encoding="utf-8"))
+    else:
+        bundle_sys, bundle_shots = "", []
+
+    try:
+        check_local_model(base_row)
+        check_local_model(delivered_row)
+    except Exception as exc:
+        return {"verdict": {"code": "unverified", "label": "未验证", "reasons": [str(exc)]}}
+
+    repeats = max(1, int(repeat_count))
+    seed_list = list(seeds[:repeats]) if seeds else [42 + i for i in range(repeats)]
+    params = dict(profile.get("params") or td.DEFAULT_PARAMS)
+    ref_spec = {
+        "system_prompt": profile.get("system_prompt") or "",
+        "few_shots": list(profile.get("few_shots") or []),
+        "params": params,
+    }
+    ctrl_only = {"max_tokens": params.get("max_tokens", 512)}
+
+    rid = f"reg-{uuid.uuid4().hex[:10]}"
+    observations = []
+    status = "completed"
+
+    try:
+        # Phase 1: Reference side (base + frozen Arm D)
+        for r in range(repeats):
+            seed = seed_list[r]
+            for idx, c in enumerate(cases, 1):
+                if stop():
+                    status = "cancelled"
+                    raise StopIteration()
+                progress(f"回归参考侧 · 重复 {r + 1}/{repeats} · 第 {idx}/{len(cases)} 题")
+                p_ref = {**params, "seed": seed}
+                resp = chat_once(base_row, _arm_messages(ref_spec, c["prompt"]), p_ref, timeout=timeout)
+                ev = ts.evaluate_observation({
+                    "run_id": rid, "case_id": c["id"], "repeat_index": r, "arm_id": "A",
+                    "text": resp["text"], "thinking": resp["thinking"], "error": resp["error"],
+                    "truncated": resp["truncated"], "seconds": resp["seconds"], "status": "done",
+                }, c, {})
+                observations.append(ev)
+
+        # Phase 2: Delivered side (controlled: NO re-injected prompt/few-shot/baked params for Ollama!)
+        for r in range(repeats):
+            seed = seed_list[r]
+            for idx, c in enumerate(cases, 1):
+                if stop():
+                    status = "cancelled"
+                    raise StopIteration()
+                progress(f"回归交付侧 · 重复 {r + 1}/{repeats} · 第 {idx}/{len(cases)} 题")
+                if delivery_kind == "ollama":
+                    deliv_msgs = [{"role": "user", "content": c["prompt"]}]
+                    deliv_params = {**ctrl_only, "seed": seed}
+                else:
+                    deliv_msgs = _arm_messages({"system_prompt": bundle_sys, "few_shots": bundle_shots}, c["prompt"])
+                    deliv_params = {**params, "seed": seed}
+                resp = chat_once(delivered_row, deliv_msgs, deliv_params, timeout=timeout)
+                ev = ts.evaluate_observation({
+                    "run_id": rid, "case_id": c["id"], "repeat_index": r, "arm_id": "D",
+                    "text": resp["text"], "thinking": resp["thinking"], "error": resp["error"],
+                    "truncated": resp["truncated"], "seconds": resp["seconds"], "status": "done",
+                }, c, {})
+                observations.append(ev)
+
+        # Phase 3: Default-call check on critical cases (no seed / max_tokens override)
+        default_checks = []
+        crit_cases = [c for c in cases if c.get("critical")]
+        for idx, c in enumerate(crit_cases, 1):
+            if stop():
+                status = "cancelled"
+                raise StopIteration()
+            progress(f"回归默认调用检查 · 关键题 {idx}/{len(crit_cases)}")
+            if delivery_kind == "ollama":
+                d_msgs = [{"role": "user", "content": c["prompt"]}]
+                d_params = {}
+            else:
+                d_msgs = _arm_messages({"system_prompt": bundle_sys, "few_shots": bundle_shots}, c["prompt"])
+                d_params = {k: params[k] for k in BAKED_PARAM_KEYS if k in params}
+            resp = chat_once(delivered_row, d_msgs, d_params, timeout=timeout)
+            ev = ts.evaluate_observation({
+                "run_id": rid, "case_id": c["id"], "repeat_index": 0, "arm_id": "DEFAULT",
+                "text": resp["text"], "thinking": resp["thinking"], "error": resp["error"],
+                "truncated": resp["truncated"], "seconds": resp["seconds"], "status": "done",
+            }, c, {})
+            default_checks.append(ev)
+    except StopIteration:
+        default_checks = []
+    except FatalBackendError as exc:
+        return {"verdict": {"code": "unverified", "label": "未验证", "reasons": [str(exc)]}}
+
+    plan_stub = {
+        "mode": "quick_ab", "purpose": "regression", "split": "dev",
+        "cases": cases, "arms": ["A", "D"], "repeat_count": repeats,
+        "scoring_policy": {}, "acceptance_policy": {},
+    }
+    summary = ts.summarize_run(plan_stub, observations, [], run_status=status)
+    ref_arm = summary["arms"]["A"]
+    del_arm = summary["arms"]["D"]
+    ad = summary["pairs"]["A_vs_D"]
+    delta_pp = ad["pass_rate_delta_pp"]
+    cov = ad["comparable_coverage"]
+
+    # Regression verdict priority (spec §8.4)
+    fail_reasons = []
+    if config_mismatches:
+        fail_reasons.extend(list(config_mismatches))
+    if del_arm["critical_passed"] < del_arm["critical_total"]:
+        fail_reasons.append(f"受控回归关键题未全通过（{del_arm['critical_passed']}/{del_arm['critical_total']}）")
+    default_crit_fails = [d["case_id"] for d in default_checks if d.get("task_pass") is not True]
+    if default_crit_fails:
+        fail_reasons.append(f"默认调用关键题失败：{', '.join(default_crit_fails)}")
+    if delta_pp is not None and delta_pp < -float(max_drop_pp):
+        fail_reasons.append(f"交付通过率下降 {abs(delta_pp):.1f} 个百分点（允许 ≤ {max_drop_pp:.1f}）")
+    if (ref_arm["request_success_rate"] is not None and del_arm["request_success_rate"] is not None
+            and del_arm["request_success_rate"] < ref_arm["request_success_rate"]):
+        fail_reasons.append("交付侧请求成功率低于参考侧")
+
+    if status != "completed":
+        verdict = {"code": "unverified", "label": "未验证", "reasons": [f"回归状态为 {status}"]}
+    elif fail_reasons:
+        verdict = {"code": "regression_failed", "label": "回归失败", "reasons": fail_reasons}
+    elif cov < float(min_coverage) * 100.0 or del_arm["pending"] > 0 or ref_arm["pending"] > 0:
+        verdict = {"code": "insufficient_evidence", "label": "证据不足", "reasons": [f"可比较覆盖率 {cov:.1f}% 低于 {min_coverage * 100:.1f}% 或存在待判定题"]}
+    else:
+        verdict = {"code": "regression_passed", "label": "回归通过", "reasons": [f"参考 {ref_arm['full_pass_rate']:.1f}% → 交付 {del_arm['full_pass_rate']:.1f}%（差值 {delta_pp:+.1f} pp）"]}
+
+    return {
+        "id": rid,
+        "delivery_kind": delivery_kind,
+        "scope_note": "指定客户端配置下验证" if delivery_kind == "bundle" else "Ollama 派生标签裸调用验证",
+        "reference_pass_rate": ref_arm["full_pass_rate"],
+        "delivered_pass_rate": del_arm["full_pass_rate"],
+        "pass_rate_delta_pp": delta_pp,
+        "coverage": cov,
+        "default_checks": default_checks,
+        "observations": observations,
+        "summary": summary,
+        "verdict": verdict,
+    }
+

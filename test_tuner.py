@@ -694,5 +694,228 @@ class TestExperimentEngine(unittest.TestCase):
             srv.server_close()
 
 
+class TestDeliveryAndRegression(unittest.TestCase):
+    def _reg_cases(self, count=20):
+        return [
+            {
+                "id": f"reg-{i}", "group_id": f"rg-{i}", "source": "manual", "split": "dev",
+                "title": f"回归题{i}", "prompt": f"执行回归检查 {i}",
+                "rules": {"must_include": ["PASS"]}, "required_checks": ["must_include[0]"],
+                "expected": "PASS", "comparison": {"mode": "exact"},
+                "rubric": "", "critical": (i == 0),
+            }
+            for i in range(count)
+        ]
+
+    def test_t14_ollama_tag_normalization_and_guards(self):
+        from engines import Model, OLLAMA
+        import tuner
+
+        tags_state = {"models": [
+            {"name": "qwen2.5:latest", "digest": "sha256:base"},
+            {"name": "qwen2.5-dba:v1", "digest": "sha256:old1"},
+        ]}
+
+        def handle(method, path, body, rec):
+            if path == "/api/tags":
+                return 200, tags_state
+            if path == "/api/ps":
+                return 200, {"models": [{"name": "qwen2.5:latest", "size_vram": 2048 * 1048576}]}
+            if path == "/api/show":
+                return 200, {"details": {}, "system": "DBA"}
+            if path == "/api/create":
+                return 200, {"status": "success"}
+            return 404, {"error": "nf"}
+
+        srv, port, _ = _start_mock_server(handle)
+        try:
+            self.assertEqual(tuner.normalize_ollama_tag("Qwen2.5"), "qwen2.5:latest")
+            base = Model(OLLAMA, port, "qwen2.5:latest", "loaded")
+            prof = tuner.new_profile("DBA", template="code")
+            prof["version"] = 1
+
+            # Implicit :latest alias cannot overwrite base
+            with self.assertRaises(ValueError):
+                tuner.create_ollama_model(base, "qwen2.5", prof)
+            # Existing target without allow_overwrite_digest rejected
+            with self.assertRaises(ValueError):
+                tuner.create_ollama_model(base, "qwen2.5-dba:v1", prof)
+            # Stale digest rejected
+            with self.assertRaises(ValueError):
+                tuner.create_ollama_model(base, "qwen2.5-dba:v1", prof, allow_overwrite_digest="sha256:mismatch")
+            # Matching digest allowed
+            res = tuner.create_ollama_model(base, "qwen2.5-dba:v1", prof, allow_overwrite_digest="sha256:old1")
+            self.assertEqual(res["tag"], "qwen2.5-dba:v1")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_t15_ollama_create_fallback_and_config_mismatch(self):
+        from engines import Model, OLLAMA
+        import tuner
+
+        state = {"fallback_mode": "legacy_400", "show_system": ""}
+
+        def handle(method, path, body, rec):
+            if path == "/api/tags":
+                return 200, {"models": [
+                    {"name": "qwen:7b", "digest": "sha256:base"},
+                    {"name": "qwen-dba:v2", "digest": "sha256:new"},
+                ]}
+            if path == "/api/ps":
+                return 200, {"models": [
+                    {"name": "qwen:7b", "size_vram": 2048 * 1048576},
+                    {"name": "qwen-dba:v2", "size_vram": 2048 * 1048576},
+                ]}
+            if path == "/api/create":
+                if state["fallback_mode"] == "legacy_400" and "modelfile" not in body:
+                    return 400, {"error": "legacy server requires modelfile field"}
+                if state["fallback_mode"] == "http_500":
+                    return 500, {"error": "internal server error"}
+                return 200, {"status": "success"}
+            if path == "/api/show":
+                return 200, {"details": {}, "system": state["show_system"], "parameters": "temperature 0.2\nnum_ctx 4096"}
+            if path == "/api/chat":
+                return 200, {"message": {"role": "assistant", "content": "PASS"}, "done_reason": "stop"}
+            return 404, {"error": "nf"}
+
+        srv, port, rec = _start_mock_server(handle)
+        try:
+            base = Model(OLLAMA, port, "qwen:7b", "loaded")
+            delivered = Model(OLLAMA, port, "qwen-dba:v2", "loaded")
+            prof = tuner.new_profile("DBA", template="code")
+            prof["version"] = 2
+            prof["system_prompt"] = "严谨DBA指令"
+            prof["few_shots"] = [{"user": "u1", "assistant": "a1"}]
+
+            # Check all 3 few_shot modes + triple-quote rejection
+            mf_native = tuner.build_modelfile("qwen:7b", prof, few_shot_mode="native_messages")
+            self.assertIn("MESSAGE user", mf_native)
+            self.assertNotIn("PARAMETER seed", mf_native)
+            self.assertNotIn("PARAMETER num_predict", mf_native)
+            mf_fold = tuner.build_modelfile("qwen:7b", prof, few_shot_mode="fold_to_system")
+            self.assertNotIn("MESSAGE user", mf_fold)
+            self.assertIn("a1", mf_fold)
+            mf_sys = tuner.build_modelfile("qwen:7b", prof, few_shot_mode="system_only")
+            self.assertNotIn("a1", mf_sys)
+
+            bad_prof = {**prof, "system_prompt": '包含非法"""三引号'}
+            with self.assertRaises(ValueError):
+                tuner.build_modelfile("qwen:7b", bad_prof)
+
+            # Single fallback on explicit legacy modelfile HTTP 400 + detects ignored system prompt
+            created = tuner.create_ollama_model(base, "qwen-dba:v2", prof, allow_overwrite_digest="sha256:new")
+            self.assertTrue(created["used_fallback"])
+            self.assertTrue(created["config_mismatches"])
+
+            # Non-modelfile HTTP 500 does NOT fallback
+            state["fallback_mode"] = "http_500"
+            creates_before = sum(1 for r in rec if r["path"] == "/api/create")
+            with self.assertRaises(RuntimeError):
+                tuner.create_ollama_model(base, "qwen-dba:v2", prof, allow_overwrite_digest="sha256:new")
+            creates_after = sum(1 for r in rec if r["path"] == "/api/create")
+            self.assertEqual(creates_after - creates_before, 1)
+
+            # Controlled regression on Ollama must NOT re-inject system/few-shot/baked params, and mismatch fails verdict
+            reg = tuner.run_regression(
+                base, delivered, prof, self._reg_cases(2),
+                delivery_kind="ollama", config_mismatches=created["config_mismatches"],
+            )
+            self.assertEqual(reg["verdict"]["code"], "regression_failed")
+            deliv_chats = [r["body"] for r in rec if r["path"] == "/api/chat" and r["body"]["model"] == "qwen-dba:v2"]
+            self.assertTrue(deliv_chats)
+            for dc in deliv_chats:
+                self.assertEqual(len(dc["messages"]), 1)
+                self.assertEqual(dc["messages"][0]["role"], "user")
+                self.assertNotIn("temperature", dc.get("options") or {})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_t16_bundle_export_and_manifest_tamper(self):
+        import tuner
+
+        prof = tuner.new_profile("DBA", template="code")
+        prof["version"] = 2
+        prof["cases"] = [
+            *self._reg_cases(1),
+            {**self._reg_cases(1)[0], "id": "secret-test", "split": "test", "prompt": "SECRET_TEST_MARKER"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = tuner.export_bundle(Path(tmp), prof, {"backend": "llama.cpp", "model": "qwen.gguf"})
+            self.assertTrue((dest / "manifest.json").is_file())
+            self.assertTrue((dest / "llama-server-args.txt").is_file())
+            self.assertNotIn("SECRET_TEST_MARKER", (dest / "profile.json").read_text(encoding="utf-8"))
+            ok, errs = tuner.verify_bundle_manifest(dest)
+            self.assertTrue(ok, errs)
+            # Refuses overwriting existing directory
+            with self.assertRaises(FileExistsError):
+                tuner.export_bundle(Path(tmp), prof, {"backend": "llama.cpp", "model": "qwen.gguf"})
+            # Tampering few_shot.json breaks manifest verification
+            (dest / "few_shot.json").write_text('[{"user":"hacked","assistant":"x"}]', encoding="utf-8")
+            ok2, errs2 = tuner.verify_bundle_manifest(dest)
+            self.assertFalse(ok2)
+            self.assertTrue(errs2)
+
+    def test_t17_regression_verdicts(self):
+        from engines import Model, OLLAMA
+        import tuner
+
+        scenario = {"name": "drop_5pp"}
+
+        def handle(method, path, body, rec):
+            if path == "/api/tags":
+                return 200, {"models": [
+                    {"name": "base:latest", "digest": "sha256:b"},
+                    {"name": "deliv:v1", "digest": "sha256:d"},
+                ]}
+            if path == "/api/ps":
+                return 200, {"models": [
+                    {"name": "base:latest", "size_vram": 1024 * 1048576},
+                    {"name": "deliv:v1", "size_vram": 1024 * 1048576},
+                ]}
+            if path == "/api/show":
+                return 200, {"details": {}}
+            if path == "/api/chat":
+                model = body["model"]
+                prompt = body["messages"][-1]["content"]
+                opts = body.get("options") or {}
+                idx = int(prompt.split()[-1])
+                if scenario["name"] == "drop_5pp":
+                    # ref 19/20 (fails #19), delivered 18/20 (fails #18,#19) -> -5pp
+                    ok = (idx < 19) if model == "base:latest" else (idx < 18)
+                elif scenario["name"] == "all_pass":
+                    ok = idx < 19
+                else:
+                    # default_call_critical_fail: controlled passes, default call (no seed/num_predict) on idx 0 fails
+                    is_default_call = (model == "deliv:v1" and "seed" not in opts and "num_predict" not in opts)
+                    ok = False if (is_default_call and idx == 0) else (idx < 19)
+                return 200, {"message": {"role": "assistant", "content": "PASS" if ok else "FAIL"}, "done_reason": "stop"}
+            return 404, {"error": "nf"}
+
+        srv, port, _ = _start_mock_server(handle)
+        try:
+            base = Model(OLLAMA, port, "base:latest", "loaded")
+            deliv = Model(OLLAMA, port, "deliv:v1", "loaded")
+            prof = tuner.new_profile("Reg", template="code")
+            cases = self._reg_cases(20)
+
+            scenario["name"] = "drop_5pp"
+            r1 = tuner.run_regression(base, deliv, prof, cases, delivery_kind="ollama")
+            self.assertEqual(r1["verdict"]["code"], "regression_failed")
+            self.assertAlmostEqual(r1["pass_rate_delta_pp"], -5.0)
+
+            scenario["name"] = "all_pass"
+            r2 = tuner.run_regression(base, deliv, prof, cases, delivery_kind="ollama")
+            self.assertEqual(r2["verdict"]["code"], "regression_passed")
+
+            scenario["name"] = "default_call_critical_fail"
+            r3 = tuner.run_regression(base, deliv, prof, cases, delivery_kind="ollama")
+            self.assertEqual(r3["verdict"]["code"], "regression_failed")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
