@@ -97,7 +97,7 @@ jobs:
           exe="ModelDock-$VERSION-win-x64.exe"
           src="ModelDock-$VERSION-source.zip"
           test -s "$exe" && test -s "$src" || exit 1
-          tr -d '\r' < SHA256SUMS.txt | diff -u - <(sha256sum "$exe" "$src")
+          tr -d '\r' < SHA256SUMS.txt | sort | diff -u - <(sha256sum "$exe" "$src" | sort)
           unzip -tq "$src"
           test "$(unzip -z "$src" | tail -1)" = "$GITHUB_SHA"
 
