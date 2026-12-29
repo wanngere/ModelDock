@@ -3,12 +3,13 @@ from collections import defaultdict
 from copy import deepcopy
 import json
 import math
+import random
 import re
 import uuid
 
 import tuner_data as td
 
-SCORER_VERSION = "2.0"
+SCORER_VERSION = "2.1"
 
 DEFAULT_ACCEPTANCE = {
     "min_coverage": 0.95,
@@ -76,8 +77,9 @@ def parse_strict_json(text, strip_fence=True):
         return None, "空文本无法解析为 JSON"
     try:
         val = json.loads(src, object_pairs_hook=_no_duplicate_pairs, parse_constant=_reject_non_finite)
+        td._check_finite(val)
         return val, ""
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (RecursionError, OverflowError, ValueError) as exc:
         return None, str(exc)
 
 
@@ -169,7 +171,7 @@ def score_rules(text, rules, required_checks=()):
 
 
 def _is_number(val):
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+    return type(val) is int or (isinstance(val, float) and math.isfinite(val))
 
 
 def _strict_equal(pred, exp):
@@ -233,7 +235,10 @@ def score_content(text, case):
             pred_val = parsed[key]
             tol = tols.get(key, 0)
             if _is_number(exp_val) and _is_number(pred_val):
-                matched = abs(pred_val - exp_val) <= tol
+                try:
+                    matched = abs(pred_val - exp_val) <= tol
+                except OverflowError:
+                    matched = False
             else:
                 matched = _strict_equal(pred_val, exp_val)
             if matched:
@@ -312,6 +317,14 @@ def parse_judge_reply(raw_text, thinking_field=""):
 
 
 def evaluate_observation(obs, case, scoring_policy=None):
+    try:
+        return _evaluate_observation(obs, case, scoring_policy)
+    except (ArithmeticError, ValueError, TypeError, RecursionError, re.error) as exc:
+        failed = dict(obs, error=f"单题评分失败：{exc}")
+        return _evaluate_observation(failed, case, scoring_policy)
+
+
+def _evaluate_observation(obs, case, scoring_policy):
     out = deepcopy(obs)
     policy = scoring_policy or {}
     error = out.get("error") or ""
@@ -444,9 +457,36 @@ def _final_score(machine_val, human_val, parallel_weight):
     return None
 
 
+def _paired_group_interval(cases, repeats, passes):
+    """Percentile bootstrap of full pass-rate delta, keeping sources intact."""
+    groups = defaultdict(lambda: [0, 0])
+    for case in cases:
+        gid = td.normalize_text(case.get("group_id"))
+        if not gid:
+            return None
+        group = groups[gid]
+        for r in range(repeats):
+            key = (case["id"], r)
+            group[0] += int(passes.get((*key, "D")) is True) - int(passes.get((*key, "A")) is True)
+            group[1] += 1
+    if len(groups) < 2:
+        return None
+    rows = sorted(groups.values())
+    rng = random.Random(42)
+    samples = []
+    for _ in range(1000):
+        delta = total = 0
+        for diff, count in rng.choices(rows, k=len(rows)):
+            delta += diff
+            total += count
+        samples.append(100.0 * delta / total)
+    samples.sort()
+    return [samples[24], samples[974]]
+
+
 def summarize_run(plan, observations, reviews, parallel_weight=False, run_status="completed", is_retest=False):
     cases = plan.get("cases") or []
-    case_map = {c["id"]: c for c in cases}
+    td.validate_case_ids(cases)
     arms = list(plan.get("arms") or ["A", "D"])
     repeats = max(1, int(plan.get("repeat_count", 1)))
     m_total = len(cases) * repeats
@@ -689,6 +729,13 @@ def summarize_run(plan, observations, reviews, parallel_weight=False, run_status
     purpose = plan.get("purpose") or plan.get("mode") or "dev"
     verdict = _compute_verdict(purpose, cases, arm_stats, pairs.get("A_vs_D"), acceptance, run_status, is_retest)
 
+    if purpose == "independent_test" and run_status == "completed" and "A_vs_D" in pairs:
+        interval = _paired_group_interval(cases, repeats, arm_pass_map)
+        pairs["A_vs_D"]["delta_ci95_pp"] = interval
+        if verdict["code"] == "improved" and (interval is None or interval[0] <= 0):
+            verdict = {"code": "insufficient_evidence", "label": "观察到提升，证据不足",
+                       "reasons": ["来源组不足或通过率差的 95% 区间未排除零"]}
+
     return {
         "scorer_version": SCORER_VERSION,
         "unique_cases": len(cases),
@@ -718,7 +765,7 @@ def _compute_verdict(purpose, cases, arm_stats, ad_pair, acceptance, run_status,
 
     min_cov = float(acceptance.get("min_coverage", 0.95)) * 100.0
     min_groups = int(acceptance.get("min_groups", 10))
-    group_count = len({c.get("group_id") for c in cases if c.get("group_id")})
+    group_count = len({td.normalize_text(c.get("group_id")) for c in cases} - {""})
     cov = (ad_pair or {}).get("comparable_coverage", 0.0)
     insuff_reasons = []
     if cov < min_cov:

@@ -767,11 +767,17 @@ class TunerUI:
 
     def tuner_check_leak(self):
         prof, _ = self._tuner_collect_profile_form()
-        rep = t.check_leakage(self.tuner_cases, prof["system_prompt"], prof["few_shots"])
-        if not rep["hard_leaks"] and not rep["near_duplicates"]:
+        cases = deepcopy(self.tuner_cases)
+        shots = deepcopy(prof["few_shots"])
+        self.run(lambda: t.check_leakage(cases, prof["system_prompt"], shots),
+                 self._tuner_show_leaks)
+
+    def _tuner_show_leaks(self, rep):
+        if not rep["hard_leaks"] and not rep["near_duplicates"] and not rep["short_matches"]:
             self.tuner_status.set("查重通过：未发现跨集组号/题干泄漏或疑似改写。")
             return
         lines = [f"[硬泄漏] {x['detail']}" for x in rep["hard_leaks"]]
+        lines += [f"[短题干命中系统指令] {cid}" for cid in rep["short_matches"]]
         lines += [f"[疑似改写 {x['similarity']:.0%}] test:{x['test_id']} ≈ dev:{x['dev_id']}" for x in rep["near_duplicates"]]
         messagebox.showwarning("查重报告", "\n".join(lines[:20]))
 
@@ -780,7 +786,7 @@ class TunerUI:
             return
         try:
             prof, _ = self._tuner_collect_profile_form()
-            rep = t.check_leakage(self.tuner_cases, prof["system_prompt"], prof["few_shots"])
+            rep = t.check_leakage(self.tuner_cases, prof["system_prompt"], prof["few_shots"], include_near=False)
             if rep["hard_leaks"]:
                 raise ValueError(f"存在 {len(rep['hard_leaks'])} 处跨集硬泄漏，请先清理后再冻结")
             latest = self.tuner_store.latest_dataset(self.tuner_profile["dataset_id"])
@@ -824,7 +830,12 @@ class TunerUI:
 
         prof = deepcopy(self.tuner_profile)
         latest_ds = self.tuner_store.latest_dataset(prof["dataset_id"])
-        cur_validated = [t.validate_case(c) for c in self.tuner_cases] if self.tuner_cases else []
+        try:
+            cur_validated = [t.validate_case(c) for c in self.tuner_cases]
+            t.validate_case_ids(cur_validated)
+        except ValueError as exc:
+            self.tuner_status.set(str(exc))
+            return
         need_freeze = (latest_ds is None) or (t.sha256_json(latest_ds.get("cases") or []) != t.sha256_json(cur_validated))
         if need_freeze:
             next_ver = max((latest_ds["version"] if latest_ds else 0), int(prof.get("dataset_version", 0))) + 1
@@ -836,9 +847,13 @@ class TunerUI:
         else:
             ds = latest_ds
         if mode == "independent_test":
-            rep = t.check_leakage(ds["cases"], prof["system_prompt"], prof["few_shots"])
+            rep = t.check_leakage(ds["cases"], prof["system_prompt"], prof["few_shots"], include_near=False)
             if rep["hard_leaks"]:
                 self.tuner_status.set(f"检测到 {len(rep['hard_leaks'])} 处跨集泄漏，已阻止独立测试。")
+                return
+            if rep["short_matches"] and not messagebox.askyesno(
+                "复核短题干", f"以下测试题出现在系统指令中：{rep['short_matches'][:20]}。确认无泄漏并继续？"
+            ):
                 return
         try:
             plan = t.build_plan(prof, ds, mode=mode, repeat_count=repeats, judge_row=judge_row)
@@ -974,6 +989,9 @@ class TunerUI:
         d_arm = (s.get("arms") or {}).get("D") or {}
         fmt = lambda v, suf="": "—" if v is None else f"{v:.1f}{suf}"
         verdict_lbl = (s.get("verdict") or {}).get("label", "仅开发评测")
+        interval = ad.get("delta_ci95_pp")
+        if interval:
+            verdict_lbl += f" · 95% CI [{interval[0]:.1f}, {interval[1]:.1f}] pp"
         self.tuner_kpi.set(
             f"{verdict_lbl}  |  全量通过率 {fmt(a_arm.get('full_pass_rate'), '%')} → {fmt(d_arm.get('full_pass_rate'), '%')} "
             f"({fmt(ad.get('pass_rate_delta_pp'), 'pp')})  |  覆盖 {fmt(ad.get('comparable_coverage'), '%')}  |  "

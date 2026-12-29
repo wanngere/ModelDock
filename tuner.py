@@ -14,6 +14,7 @@ from tuner_data import (
     sha256_json,
     split_dataset_by_group,
     validate_case,
+    validate_case_ids,
     validate_params,
 )
 from tuner_score import (

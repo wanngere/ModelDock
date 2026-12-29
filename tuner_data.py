@@ -301,7 +301,7 @@ def validate_case(case, allow_exploratory=False):
     if split not in ("dev", "test"):
         raise ValueError(f"无效的数据集划分：{split}")
     out["split"] = split
-    out["group_id"] = str(out.get("group_id") or out["id"]).strip()
+    out["group_id"] = normalize_text(str(out.get("group_id") or "")) or normalize_text(out["id"])
     out["source"] = str(out.get("source") or "manual").strip()
     out["critical"] = bool(out.get("critical", False))
     out["rubric"] = str(out.get("rubric") or "").strip()
@@ -386,8 +386,18 @@ def validate_case(case, allow_exploratory=False):
     return out
 
 
+def validate_case_ids(cases):
+    seen = set()
+    for case in cases:
+        cid = str(case.get("id") or "").strip()
+        if not cid or cid in seen:
+            raise ValueError(f"题目 ID 为空或重复：{cid!r}")
+        seen.add(cid)
+
+
 def split_dataset_by_group(cases, seed=42, dev_ratio=0.8):
     validated = [validate_case(c) for c in cases]
+    validate_case_ids(validated)
     groups = defaultdict(list)
     for item in validated:
         groups[item["group_id"]].append(item)
@@ -416,28 +426,41 @@ def split_dataset_by_group(cases, seed=42, dev_ratio=0.8):
     }
 
 
-def check_leakage(cases, system_prompt="", few_shots=(), near_threshold=0.90):
+def check_leakage(cases, system_prompt="", few_shots=(), near_threshold=0.90, *, include_near=True):
     dev = [c for c in cases if (c.get("split") or "dev") == "dev"]
     test = [c for c in cases if (c.get("split") or "dev") == "test"]
     hard_leaks = []
     near_duplicates = []
 
-    dev_groups = {c.get("group_id") for c in dev if c.get("group_id")}
+    dev_groups = {normalize_text(c.get("group_id")) for c in dev}
     dev_norms = [(c.get("id"), normalize_text(c.get("prompt", ""))) for c in dev]
+    exact = defaultdict(list)
+    for did, norm in dev_norms:
+        exact[norm].append(did)
+    short_matches = []
     fs_norms = [(i, normalize_text(fs.get("user", ""))) for i, fs in enumerate(few_shots or []) if fs.get("user")]
     sys_norm = normalize_text(system_prompt or "")
 
     for tc in test:
         tid = tc.get("id")
-        tgid = tc.get("group_id")
+        tgid = normalize_text(tc.get("group_id"))
         tnorm = normalize_text(tc.get("prompt", ""))
         if tgid and tgid in dev_groups:
             hard_leaks.append({"kind": "group", "test_id": tid, "detail": f"来源组 {tgid} 同时出现在 dev 和 test"})
-        for did, dnorm in dev_norms:
-            if tnorm and tnorm == dnorm:
+        if tnorm:
+            for did in exact.get(tnorm, ()):
                 hard_leaks.append({"kind": "prompt", "test_id": tid, "dev_id": did, "detail": f"题干与开发题 {did} 规范化后完全重合"})
-            elif tnorm and dnorm:
-                ratio = difflib.SequenceMatcher(None, tnorm, dnorm).ratio()
+        if include_near and tnorm:
+            for did, dnorm in dev_norms:
+                if not dnorm or dnorm == tnorm:
+                    continue
+                # Both bounds dominate ratio(), so filtering cannot lose matches.
+                if 2 * min(len(tnorm), len(dnorm)) < near_threshold * (len(tnorm) + len(dnorm)):
+                    continue
+                matcher = difflib.SequenceMatcher(None, tnorm, dnorm)
+                if matcher.quick_ratio() < near_threshold:
+                    continue
+                ratio = matcher.ratio()
                 if ratio >= near_threshold:
                     near_duplicates.append({"test_id": tid, "dev_id": did, "similarity": round(ratio, 4)})
         for idx, fnorm in fs_norms:
@@ -446,11 +469,16 @@ def check_leakage(cases, system_prompt="", few_shots=(), near_threshold=0.90):
         if tnorm and len(tnorm) >= 12 and tnorm in sys_norm:
             hard_leaks.append({"kind": "system_prompt", "test_id": tid, "detail": "保留题整段题干出现在系统指令中"})
 
-    return {"hard_leaks": hard_leaks, "near_duplicates": near_duplicates}
+        elif tnorm and tnorm in sys_norm:
+            short_matches.append(tid)
+
+    return {"hard_leaks": hard_leaks, "near_duplicates": near_duplicates,
+            "short_matches": short_matches}
 
 
 def freeze_dataset(dataset_id, version, cases, split_seed=42, resolutions=()):
     validated = [validate_case(c) for c in cases]
+    validate_case_ids(validated)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "id": str(dataset_id),

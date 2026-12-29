@@ -344,6 +344,7 @@ def build_plan(profile, dataset, mode="quick_ab", repeat_count=1, seeds=None,
     if mode not in ("quick_ab", "ablation", "independent_test"):
         raise ValueError(f"不支持的实验模式：{mode}")
     split = "test" if mode == "independent_test" else "dev"
+    td.validate_case_ids(dataset.get("cases") or [])
     cases = [td.validate_case(c) for c in (dataset.get("cases") or []) if c.get("split") == split]
     if not cases:
         raise ValueError(f"{split} 题集为空，无法启动实验")
@@ -473,6 +474,7 @@ def run_experiment(plan, snapshot, target_row, judge_row=None,
                    run_id=None, timeout=180):
     rid = run_id or f"run-{uuid.uuid4().hex[:12]}"
     cases = plan["cases"]
+    td.validate_case_ids(cases)
     arms = plan["arms"]
     arm_specs = plan["arm_specs"]
     repeats = plan["repeat_count"]
@@ -614,6 +616,7 @@ def run_experiment(plan, snapshot, target_row, judge_row=None,
 
 def rescore_offline(snapshot, observations, reviews, parallel_weight=False, run_status="completed", is_retest=False):
     plan = snapshot["plan"]
+    td.validate_case_ids(plan["cases"])
     case_map = {c["id"]: c for c in plan["cases"]}
     policy = plan.get("scoring_policy") or {}
     rescored = []
@@ -892,6 +895,13 @@ _REQUIRED_BUNDLE_FILES = ("profile.json", "system_prompt.txt", "few_shot.json", 
 
 
 def verify_bundle_manifest(bundle_dir):
+    try:
+        return _verify_bundle_manifest(bundle_dir)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return False, [f"无法校验交付包：{exc}"]
+
+
+def _verify_bundle_manifest(bundle_dir):
     folder = Path(bundle_dir).resolve()
     mpath = folder / "manifest.json"
     if not mpath.is_file():
@@ -900,6 +910,8 @@ def verify_bundle_manifest(bundle_dir):
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return False, [f"无法读取 manifest.json：{exc}"]
+    if not isinstance(manifest, dict):
+        return False, ["manifest.json 根节点必须是对象"]
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
         return False, ["manifest.json 缺少有效文件摘要列表"]
@@ -918,6 +930,9 @@ def verify_bundle_manifest(bundle_dir):
         if not fpath.is_file():
             errors.append(f"缺少文件：{fname}")
             continue
+        if not isinstance(expected_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+            errors.append(f"文件摘要格式错误：{fname}")
+            continue
         actual = _file_sha256(fpath)
         if actual != expected_hash:
             errors.append(f"文件摘要不匹配（已被修改）：{fname}")
@@ -928,6 +943,7 @@ def run_regression(base_row, delivered_row, profile, regression_cases, delivery_
                    bundle_dir=None, config_mismatches=(), max_drop_pp=2.0, min_coverage=0.95,
                    repeat_count=1, seeds=None, judge_row=None, stop=lambda: False, progress=lambda _: None, timeout=180):
     cases = [td.validate_case(c) for c in (regression_cases or [])]
+    td.validate_case_ids(cases)
     if not cases:
         raise ValueError("回归题集不能为空")
     bundle_baked_params = None
