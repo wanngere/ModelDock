@@ -1,38 +1,55 @@
 name: Windows portable build
+
 on:
+  push:
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      version:
-        description: Draft release tag (v0.9.1)
-        required: true
-        default: v0.9.1
+
 permissions:
-  contents: write
+  contents: read
+
 jobs:
   package:
-    if: github.ref == 'refs/heads/fix/v0.9.1' && inputs.version == 'v0.9.1'
     runs-on: windows-2025
     timeout-minutes: 15
     env:
       PYTHONUTF8: '1'
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           architecture: x64
       - run: python -m pip install -r requirements-build.txt
+      - name: Validate version and release source
+        id: version
+        shell: python
+        run: |
+          import os, re, subprocess, sys
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
+          from portable import VERSION
+
+          if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", VERSION):
+              raise SystemExit("Expected a numeric major.minor.patch version")
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              if os.environ["GITHUB_REF_NAME"] != f"v{VERSION}":
+                  raise SystemExit("Tag does not match portable.VERSION")
+              subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"], check=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print(f"version={VERSION}", file=f)
       - name: Run full Windows suite including Tk UI
         shell: python
         run: |
-          import os, sys
+          import os, sys, unittest
           sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
-          import unittest
-          from portable import VERSION
-          if VERSION != "0.9.1":
-              raise SystemExit("Unexpected package version")
           suite = unittest.defaultTestLoader.discover(".")
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.skipped or result.testsRun < 121:
@@ -45,16 +62,69 @@ jobs:
           $p = Start-Process dist\ModelDock.exe -ArgumentList '--smoke-test' -PassThru
           if (-not $p.WaitForExit(90000)) { throw 'Smoke test timed out' }
           if ($p.ExitCode -ne 0) { throw "Smoke test failed ($($p.ExitCode))" }
-      - name: Prepare verified release files
+      - name: Prepare versioned release files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          Copy-Item dist\ModelDock.exe ModelDock-0.9.1-win-x64.exe
-          git archive --format=zip --prefix=ModelDock/ -o ModelDock-0.9.1-source.zip HEAD
+          New-Item -ItemType Directory -Path release
+          $prefix = "release/ModelDock-$env:VERSION"
+          Copy-Item dist/ModelDock.exe "$prefix-win-x64.exe"
+          git archive --format=zip --prefix=ModelDock/ -o "$prefix-source.zip" HEAD
           if ($LASTEXITCODE -ne 0) { throw "Source archive failed" }
-          Get-FileHash ModelDock-0.9.1-* -Algorithm SHA256 | ForEach-Object {
+          @("$prefix-win-x64.exe", "$prefix-source.zip") | Get-FileHash -Algorithm SHA256 | ForEach-Object {
             $_.Hash.ToLower() + '  ' + (Split-Path $_.Path -Leaf)
-          } | Set-Content SHA256SUMS.txt -Encoding ascii
-      - name: Stage assets for review
+          } | Set-Content release/SHA256SUMS.txt -Encoding ascii
+          Copy-Item RELEASE.md release/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ModelDock-${{ steps.version.outputs.version }}-windows
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ModelDock-${{ needs.package.outputs.version }}-windows
+      - name: Check both assets and source commit
+        run: |
+          exe="ModelDock-$VERSION-win-x64.exe"
+          src="ModelDock-$VERSION-source.zip"
+          test -s "$exe" && test -s "$src" || exit 1
+          tr -d '\r' < SHA256SUMS.txt | diff -u - <(sha256sum "$exe" "$src")
+          unzip -tq "$src"
+          test "$(unzip -z "$src" | tail -1)" = "$GITHUB_SHA"
+
+  publish:
+    needs: [package, verify]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ModelDock-${{ needs.package.outputs.version }}-windows
+      - name: Publish stable tag without replacing existing releases
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create v0.9.1 --draft --target $env:GITHUB_SHA -t "ModelDock v0.9.1 · 领域评测可靠性与稳定性修复" -F RELEASE.md ModelDock-0.9.1-win-x64.exe ModelDock-0.9.1-source.zip SHA256SUMS.txt
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          sha256sum --check SHA256SUMS.txt
+          notes=(--generate-notes)
+          if head -1 RELEASE.md | tr -d '\r' | grep -Fq "ModelDock v$VERSION "; then
+            notes=(--notes-file RELEASE.md)
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "ModelDock v$VERSION" \
+            "${notes[@]}" "ModelDock-$VERSION-win-x64.exe" "ModelDock-$VERSION-source.zip" SHA256SUMS.txt

@@ -3,6 +3,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from concurrent.futures import ThreadPoolExecutor
 import core as c
+from portable import VERSION
 from dashboard import Dashboard, font
 from hub import Hub
 from engines import PORTS
@@ -45,7 +46,7 @@ class Dock(TunerUI, LibraryUI, HealthUI, Migration, Lab, Overview, Policies, Hub
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
         tk.Label(bar, text="ModelDock", font=("Segoe UI",19,"bold"), bg=navy, fg="white").pack(pady=(20,2))
-        tk.Label(bar, text="LOCAL AI    /    0.9.1", bg=navy, fg="#70decb").pack(pady=(0,10))
+        tk.Label(bar, text=f"LOCAL AI    /    {VERSION}", bg=navy, fg="#70decb").pack(pady=(0,10))
         self.tabs = []
         for j,i in enumerate([9,8,6,1,7,4,10,0,2,3,5]):
             name=pages[i][0]

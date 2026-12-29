@@ -1,12 +1,21 @@
-# ModelDock 0.9.1 | 本地模型工作台
+# ModelDock | 本地模型工作台
+
+[![Windows 构建](https://github.com/wanngere/ModelDock/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/wanngere/ModelDock/actions/workflows/windows.yml)
+[下载最新稳定版](https://github.com/wanngere/ModelDock/releases/latest) · [所有版本](https://github.com/wanngere/ModelDock/releases) · [开发与测试](#开发与测试)
+
+ModelDock 在 Windows 11 x64 上管理本地模型文件、监测显存、比较推理表现，并用独立测试集评估领域优化效果。支持 Ollama、LM Studio 和 llama.cpp。
+
+## 下载与启动
+
+1. 打开[最新稳定版](https://github.com/wanngere/ModelDock/releases/latest)，下载同一版本的 `ModelDock-版本号-win-x64.exe` 和 `SHA256SUMS.txt`。如果只想使用工作台，无需下载源码或安装 Python。
+2. 在下载目录打开 PowerShell，运行 `Get-FileHash .\ModelDock-*-win-x64.exe -Algorithm SHA256`，将对应文件的哈希值与校验清单逐位核对，大小写可忽略。
+3. 核对无误后双击 EXE，无需管理员权限。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。工作台只访问本机 `127.0.0.1` 的服务端口，Ollama 等其他程序的网络行为由各自配置决定。
+
+## v0.9.1 评测可靠性修复
 
 源码更新了题目 ID 校验、来源组规范化、异常评分隔离和交付清单检查。冻结和启动时执行精确查重，手动「查重检查」在后台补做相似度比较。短题干命中系统指令时，独立测试需人工确认。
 
 评分器 2.1 对已完成的独立测试按来源组配对抽样（固定种子 42，1000 次），显示全量通过率差的 95% 百分位区间。达到提升阈值但区间下界未超过零或无法估计时，显示证据不足。来源组较少时区间仅供参考。
-
-[下载 Windows x64 便携版](https://github.com/wanngere/ModelDock/releases/download/v0.9.1/ModelDock-0.9.1-win-x64.exe) · [版本说明与校验文件](https://github.com/wanngere/ModelDock/releases/tag/v0.9.1)
-
-Windows 11 x64 便携版。双击 ModelDock-0.9-win-x64.exe，无需另装 Python 或以管理员身份运行。首次启动会在临时目录解包。程序未经代码签名，Windows 可能提示未知发布者。请先核对校验值。工作台只访问本机 127.0.0.1 的服务端口，Ollama 等其他程序的网络行为由各自配置决定。
 
 ## v0.9 能力优化（免训练领域适配与交付回归）
 
@@ -177,5 +186,31 @@ MCP 报告与模型评分分开，可单独导出。检查不执行 tools/call�
 Windows 打包可在 Python 3.12 x64 虚拟环境中执行 `python -m pip install -r requirements-build.txt`，再运行 build.bat，产物在 dist 目录。
 
 Python 3.11+，运行 `python -m unittest -v`。core.py 提供本地适配与业务逻辑，scheduler.py 负责调度决策，policy_ui.py 管理规则与执行记录。测试使用临时文件、模拟 GPU 与模拟 Ollama，不下载模型。无图形环境时跳过界面测试。
+
+### 自动测试与打包
+
+[Windows portable build](https://github.com/wanngere/ModelDock/actions/workflows/windows.yml) 在分支推送、发往 `main` 的 PR 和手动运行时自动执行。需要试打包时，在 Actions 页面选择分支并点击 **Run workflow**。
+
+1. 在 Windows Server 2025、Python 3.12 x64 下安装锁定版本的依赖，运行全量测试（包括 Tk 界面）。任一失败、跳过或少于 121 项均停止构建。
+2. 用 PyInstaller 生成单文件 EXE，验证离线打包与回滚，再启动成品、遍历全部页面并检查正常退出。
+3. 在运行详情的 **Artifacts** 下载构建包，保留 14 天。工作流会在另一个运行器上核对 EXE 和源码 ZIP 的 SHA-256，并确认 ZIP 对应本次提交。普通分支、PR 和手动运行均不会发布 Release。
+
+### 发布稳定版
+
+1. 在 `portable.py` 更新 `VERSION`（例如 `0.9.2`），界面和构建文件名自动同步。建议同步更新 `RELEASE.md`，首行格式为 `## ModelDock v0.9.2 · 更新摘要`。首行与版本不匹配时 GitHub 自动生成说明。
+2. 将变更合入 `main`，确认目标提交的 Windows 构建通过。下面的 PowerShell 命令会为本地最新的 `main` 提交创建并推送正式标签，**推送标签即触发公开发布**。
+
+```powershell
+git switch main
+git pull --ff-only
+$version = python -c "from portable import VERSION; print(VERSION)"
+if ($LASTEXITCODE -ne 0) { throw "无法读取版本号" }
+git tag -a "v$version" -m "ModelDock v$version"
+if ($LASTEXITCODE -ne 0) { throw "创建标签失败，请检查版本号" }
+git push origin "refs/tags/v$version"
+```
+
+3. 只有形如 `v主版本.次版本.补丁号` 的数字标签才触发发布流程。标签必须匹配源码版本，提交必须已合入 `main`。工作流会重新测试、打包和校验，全部通过后发布 EXE、源码 ZIP 与 `SHA256SUMS.txt`。发布任务使用 GitHub 自动提供的令牌，不覆盖已有 Release。
+4. 运行失败时先查看失败步骤。临时网络故障可重跑失败任务。需要修改已打标签的代码时，请使用新的补丁版本和标签。
 
 MIT 许可仅适用于本项目代码，不涉及外部模型。
